@@ -2,3 +2,4 @@ User-agent: *
 Allow: /
 
 Sitemap: https://maglane.io/sitemap.xml
+Sitemap: https://maglane.io/docs/sitemap.xml
