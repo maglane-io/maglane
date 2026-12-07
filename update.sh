@@ -88,7 +88,7 @@ if ! "${docker_cmd[@]}" info >/dev/null 2>&1; then
     echo "  - Try: sudo usermod -aG docker \"$USER\"  (then log out/in, or run: newgrp docker)" >&2
     echo "  - If you rerun with sudo, pipe bash through sudo (common gotcha):" >&2
     echo "      curl ... | sudo bash" >&2
-    echo "    (NOT: sudo curl ... | bash  — that still runs bash as your user)" >&2
+    echo "    (NOT: sudo curl ... | bash, which still runs bash as your user)" >&2
   else
     echo "Tip:" >&2
     echo "  - Ensure Docker Desktop/Engine is running" >&2
