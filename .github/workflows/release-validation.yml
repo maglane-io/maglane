@@ -35,6 +35,10 @@ jobs:
       - run: find scripts -name '*.sh' -print0 | xargs -0 -n1 bash -n
       - run: python3 -m unittest discover -s scripts/tests -v
       - run: docker compose --env-file .env.example -f docker-compose.yml -f docker-compose.production.yml config --quiet
+      # The demo requires its own key; any value works for a config check.
+      - run: docker compose --env-file .env.example -f docker-compose.yml -f docker-compose.demo.yml --profile seed config --quiet
+        env:
+          MAGLANE_DEMO_PROXY_ENCRYPTION_KEY: ci-config-check-only
   container-startup:
     if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest

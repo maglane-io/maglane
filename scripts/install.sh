@@ -1,6 +1,27 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+DEMO=0
+for arg in "$@"; do
+  case "${arg}" in
+    --demo) DEMO=1 ;;
+    -h|--help)
+      cat <<'USAGE'
+Usage: install.sh [--demo]
+
+Without options, installs Maglane into ./maglane.
+  --demo  Start a local demo in ./maglane-demo instead: two local upstream
+          proxies, one rotating listener and a demo account, all on 127.0.0.1.
+USAGE
+      exit 0
+      ;;
+    *)
+      echo "Unknown option: ${arg} (use --demo or --help)" >&2
+      exit 1
+      ;;
+  esac
+done
+
 REPO_OWNER="${MAGLANE_REPO_OWNER:-${MAGPIE_REPO_OWNER:-maglane-io}}"
 REPO_NAME="${MAGLANE_REPO_NAME:-${MAGPIE_REPO_NAME:-maglane}}"
 REPO_REF="${MAGLANE_REPO_REF:-${MAGPIE_REPO_REF:-master}}"
@@ -11,9 +32,13 @@ else
 fi
 
 INSTALL_DIR="${MAGLANE_INSTALL_DIR:-${MAGPIE_INSTALL_DIR:-maglane}}"
-COMPOSE_URL="${MAGLANE_COMPOSE_URL:-${MAGPIE_COMPOSE_URL:-https://raw.githubusercontent.com/${REPO_OWNER}/${REPO_NAME}/${REPO_REF_PATH}/docker-compose.yml}}"
+BASE_COMPOSE_URL="${MAGLANE_COMPOSE_URL:-${MAGPIE_COMPOSE_URL:-https://raw.githubusercontent.com/${REPO_OWNER}/${REPO_NAME}/${REPO_REF_PATH}/docker-compose.yml}}"
 ENV_EXAMPLE_URL="${MAGLANE_ENV_EXAMPLE_URL:-${MAGPIE_ENV_EXAMPLE_URL:-https://raw.githubusercontent.com/${REPO_OWNER}/${REPO_NAME}/${REPO_REF_PATH}/.env.example}}"
 PRODUCTION_COMPOSE_URL="${MAGLANE_PRODUCTION_COMPOSE_URL:-${MAGPIE_PRODUCTION_COMPOSE_URL:-https://raw.githubusercontent.com/${REPO_OWNER}/${REPO_NAME}/${REPO_REF_PATH}/docker-compose.production.yml}}"
+DEMO_COMPOSE_URL="${MAGLANE_DEMO_COMPOSE_URL:-https://raw.githubusercontent.com/${REPO_OWNER}/${REPO_NAME}/${REPO_REF_PATH}/docker-compose.demo.yml}"
+if [ "${DEMO}" = "1" ]; then
+  INSTALL_DIR="${MAGLANE_DEMO_INSTALL_DIR:-maglane-demo}"
+fi
 
 if [[ -z "${INSTALL_DIR}" || "${INSTALL_DIR}" == "/" ]]; then
   echo "MAGLANE_INSTALL_DIR must not be empty or '/'." >&2
@@ -64,7 +89,7 @@ if ! "${docker_cmd[@]}" info >/dev/null 2>&1; then
     echo "  - Try: sudo usermod -aG docker \"$USER\"  (then log out/in, or run: newgrp docker)" >&2
     echo "  - If you rerun with sudo, pipe bash through sudo (common gotcha):" >&2
     echo "      curl ... | sudo bash" >&2
-    echo "    (NOT: sudo curl ... | bash  — that still runs bash as your user)" >&2
+    echo "    (NOT: sudo curl ... | bash, which still runs bash as your user)" >&2
   else
     echo "Tip:" >&2
     echo "  - Ensure Docker Desktop/Engine is running" >&2
@@ -85,15 +110,6 @@ else
   echo "Docker Compose is required but was not found. Install Docker Desktop or docker-compose." >&2
   exit 1
 fi
-
-if [ -e "${INSTALL_DIR}" ] && [ "${MAGLANE_FORCE:-${MAGPIE_FORCE:-0}}" != "1" ]; then
-  echo "Refusing to install into existing path: ${INSTALL_DIR}" >&2
-  echo "Delete it or re-run with MAGLANE_FORCE=1." >&2
-  exit 1
-fi
-
-rm -rf "${INSTALL_DIR}"
-mkdir -p "${INSTALL_DIR}"
 
 download() {
   local url="$1"
@@ -126,8 +142,174 @@ generate_random_hex() {
   od -An -N "${bytes}" -tx1 /dev/urandom | tr -d ' \n'
 }
 
+DEMO_PROJECT="maglane-demo"
+DEMO_MARKER=".maglane-demo"
+DEMO_MARKER_VERSION="1"
+DEMO_MIN_COMPOSE="2.24.4"
+
+# Succeeds when the Compose version is at least MAJOR.MINOR.PATCH.
+# Accepts versions such as "2.24.4", "v2.29.1" and "2.24.6-desktop.1".
+compose_version_at_least() {
+  local version="$1" want_major="$2" want_minor="$3" want_patch="$4"
+  local major minor patch
+  if [[ ! "${version}" =~ ^v?([0-9]+)\.([0-9]+)(\.([0-9]+))? ]]; then
+    return 1
+  fi
+  major=$((10#${BASH_REMATCH[1]}))
+  minor=$((10#${BASH_REMATCH[2]}))
+  patch=$((10#${BASH_REMATCH[4]:-0}))
+  if [ "${major}" -ne "${want_major}" ]; then
+    [ "${major}" -gt "${want_major}" ]
+    return
+  fi
+  if [ "${minor}" -ne "${want_minor}" ]; then
+    [ "${minor}" -gt "${want_minor}" ]
+    return
+  fi
+  [ "${patch}" -ge "${want_patch}" ]
+}
+
+# Demo folders created before the demo-only names stored the settings under
+# the names the base Compose file reads. Copy them to the MAGLANE_DEMO_* names
+# the overlay reads, so the existing database still accepts its credentials
+# and the stored proxies still decrypt with the same key. Like Compose, the
+# last assignment of a name wins.
+migrate_demo_env() {
+  local env_file="$1" name line migrated=0
+  for name in DB_USERNAME DB_PASSWORD DB_NAME PROXY_ENCRYPTION_KEY JWT_SECRET; do
+    grep -q "^MAGLANE_DEMO_${name}=" "${env_file}" && continue
+    line="$(grep "^${name}=" "${env_file}" | tail -n 1 || true)"
+    [ -n "${line}" ] || continue
+    if [ "${migrated}" = "0" ]; then
+      # Ensure the appended lines start on a new line.
+      if [ -s "${env_file}" ] && [ -n "$(tail -c1 "${env_file}")" ]; then
+        echo >> "${env_file}"
+      fi
+      echo "# Demo-only names, copied from the lines above." >> "${env_file}"
+      migrated=1
+    fi
+    printf 'MAGLANE_DEMO_%s=%s\n' "${name}" "${line#*=}" >> "${env_file}"
+  done
+}
+
+# A folder is a demo folder only when this installer wrote it: it holds the
+# marker file and a .env that names the maglane-demo Compose project.
+is_installer_demo_folder() {
+  local dir="$1"
+  [ -d "${dir}" ] || return 1
+  [ -f "${dir}/${DEMO_MARKER}" ] || return 1
+  grep -qxE 'version=[0-9]+' "${dir}/${DEMO_MARKER}" || return 1
+  [ -f "${dir}/.env" ] || return 1
+  grep -qx "COMPOSE_PROJECT_NAME=${DEMO_PROJECT}" "${dir}/.env"
+}
+
+if [ "${DEMO}" = "1" ]; then
+  compose_version="$("${compose_cmd[@]}" version --short 2>/dev/null || true)"
+  if ! compose_version_at_least "${compose_version}" 2 24 4; then
+    echo "The demo needs Docker Compose ${DEMO_MIN_COMPOSE} or newer; found: ${compose_version:-unknown}." >&2
+    echo "It uses the Compose !override and !reset tags to publish only 127.0.0.1 ports." >&2
+    echo "Update Docker Desktop or the Docker Compose plugin and try again." >&2
+    exit 1
+  fi
+
+  # Every demo Compose command names the demo project, both Compose files and
+  # the demo .env explicitly, and runs without inherited COMPOSE_* variables,
+  # so an exported COMPOSE_PROJECT_NAME or COMPOSE_FILE can never point it at
+  # another installation. Paths are relative to the demo folder.
+  while IFS= read -r variable; do
+    case "${variable}" in
+      COMPOSE_*) unset "${variable}" ;;
+    esac
+  done < <(compgen -e)
+  demo_compose=("${compose_cmd[@]}" --env-file .env -p "${DEMO_PROJECT}" -f docker-compose.yml -f docker-compose.demo.yml)
+
+  force="${MAGLANE_FORCE:-${MAGPIE_FORCE:-0}}"
+  demo_reused=0
+  if [ -e "${INSTALL_DIR}" ] || [ -L "${INSTALL_DIR}" ]; then
+    if ! is_installer_demo_folder "${INSTALL_DIR}"; then
+      echo "Refusing to use ${INSTALL_DIR}: it exists but was not created by the Maglane demo installer." >&2
+      echo "Nothing was changed. Delete it or set MAGLANE_DEMO_INSTALL_DIR to another folder." >&2
+      exit 1
+    fi
+    if [ "${force}" = "1" ]; then
+      echo "Removing the existing demo and its data..."
+      (cd "${INSTALL_DIR}" && "${demo_compose[@]}" down -v --remove-orphans)
+      rm -rf "${INSTALL_DIR}"
+    else
+      echo "Found an existing demo in ${INSTALL_DIR}; reusing its settings and data."
+      demo_reused=1
+      migrate_demo_env "${INSTALL_DIR}/.env"
+    fi
+  fi
+
+  if [ "${demo_reused}" = "0" ]; then
+    mkdir -p "${INSTALL_DIR}"
+    # Throwaway secrets: the demo holds no real proxies or credentials.
+    umask 077
+    {
+      echo "# Maglane demo settings, generated by install.sh --demo."
+      echo "# Remove the demo from this folder with:"
+      echo "#   docker compose --env-file .env -p ${DEMO_PROJECT} -f docker-compose.yml -f docker-compose.demo.yml down -v"
+      echo "COMPOSE_PROJECT_NAME=${DEMO_PROJECT}"
+      echo "COMPOSE_FILE=docker-compose.yml:docker-compose.demo.yml"
+      # Demo-only names: values exported for another installation must never
+      # become the demo's key, JWT secret or database credentials. The base
+      # file still requires PROXY_ENCRYPTION_KEY; the overlay replaces it.
+      demo_key="$(generate_random_hex 32)"
+      echo "PROXY_ENCRYPTION_KEY=${demo_key}"
+      echo "MAGLANE_DEMO_PROXY_ENCRYPTION_KEY=${demo_key}"
+      echo "MAGLANE_DEMO_JWT_SECRET=$(generate_random_hex 32)"
+      echo "MAGLANE_DEMO_DB_NAME=maglane"
+      echo "MAGLANE_DEMO_DB_USERNAME=maglane_demo_$(generate_random_hex 4)"
+      echo "MAGLANE_DEMO_DB_PASSWORD=$(generate_random_hex 20)"
+    } > "${INSTALL_DIR}/.env"
+    {
+      echo "# Created by the Maglane demo installer (install.sh --demo)."
+      echo "# The installer reuses or removes this folder only while this file exists."
+      echo "version=${DEMO_MARKER_VERSION}"
+    } > "${INSTALL_DIR}/${DEMO_MARKER}"
+  fi
+
+  echo "Downloading docker-compose.yml..."
+  download "${BASE_COMPOSE_URL}" "${INSTALL_DIR}/docker-compose.yml"
+  echo "Downloading docker-compose.demo.yml..."
+  download "${DEMO_COMPOSE_URL}" "${INSTALL_DIR}/docker-compose.demo.yml"
+
+  cd "${INSTALL_DIR}"
+  echo "Pulling images..."
+  "${demo_compose[@]}" pull
+  echo "Starting the Maglane demo..."
+  "${demo_compose[@]}" up -d
+  if [ "${demo_reused}" = "1" ]; then
+    # Compose does not notice changes to inline configs; restart the target.
+    "${demo_compose[@]}" up -d --no-deps --force-recreate demo-target
+  fi
+  echo "Seeding the demo (the first start takes a minute or two)..."
+  "${demo_compose[@]}" run --rm demo-seed
+
+  demo_display="${compose_cmd[*]} --env-file .env -p ${DEMO_PROJECT} -f docker-compose.yml -f docker-compose.demo.yml"
+  cat <<EOF
+The demo runs in: ${INSTALL_DIR}
+Run these from that folder (cd "${INSTALL_DIR}"):
+  Stop it:   ${demo_display} stop
+  Remove it: ${demo_display} down -v
+             then delete the folder.
+Nothing from the demo carries over to a normal install.
+EOF
+  exit 0
+fi
+
+if [ -e "${INSTALL_DIR}" ] && [ "${MAGLANE_FORCE:-${MAGPIE_FORCE:-0}}" != "1" ]; then
+  echo "Refusing to install into existing path: ${INSTALL_DIR}" >&2
+  echo "Delete it or re-run with MAGLANE_FORCE=1." >&2
+  exit 1
+fi
+
+rm -rf "${INSTALL_DIR}"
+mkdir -p "${INSTALL_DIR}"
+
 echo "Downloading docker-compose.yml..."
-download "${COMPOSE_URL}" "${INSTALL_DIR}/docker-compose.yml"
+download "${BASE_COMPOSE_URL}" "${INSTALL_DIR}/docker-compose.yml"
 
 echo "Downloading production Compose configuration..."
 download "${PRODUCTION_COMPOSE_URL}" "${INSTALL_DIR}/docker-compose.production.yml"

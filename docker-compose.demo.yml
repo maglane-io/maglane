@@ -1,0 +1,518 @@
+# Local Maglane demo. The installer creates a separate maglane-demo/ folder,
+# starts the demo and seeds it:
+#
+#   curl -fsSL https://maglane.io/install.sh | bash -s -- --demo
+#
+# From a clone of this repository, create .env.demo once with a throwaway key:
+#
+#   key="$(openssl rand -hex 32)"
+#   printf 'PROXY_ENCRYPTION_KEY=%s\nMAGLANE_DEMO_PROXY_ENCRYPTION_KEY=%s\n' "$key" "$key" > .env.demo
+#
+# The demo reads its key only from MAGLANE_DEMO_PROXY_ENCRYPTION_KEY; the
+# PROXY_ENCRYPTION_KEY line only satisfies the base file. An older .env.demo
+# needs the key, and any DB_USERNAME, DB_PASSWORD, DB_NAME and JWT_SECRET it
+# sets, copied to their MAGLANE_DEMO_* names with the same values:
+#
+#   for name in PROXY_ENCRYPTION_KEY JWT_SECRET DB_USERNAME DB_PASSWORD DB_NAME; do
+#     grep -q "^MAGLANE_DEMO_$name=" .env.demo ||
+#       sed -n "s/^$name=/MAGLANE_DEMO_$name=/p" .env.demo | tail -n 1 >> .env.demo
+#   done
+#
+# then start and seed the demo:
+#
+#   docker compose --env-file .env.demo -p maglane-demo -f docker-compose.yml -f docker-compose.demo.yml up -d
+#   docker compose --env-file .env.demo -p maglane-demo -f docker-compose.yml -f docker-compose.demo.yml run --rm demo-seed
+#
+# The demo runs as its own Compose project (maglane-demo) with its own
+# containers, volumes and network, so it can run next to a normal install.
+# Everything it publishes is bound to 127.0.0.1:
+#   - dashboard:          http://127.0.0.1:5150
+#   - rotating listener:  127.0.0.1:21000 (HTTP, authentication required)
+# PostgreSQL, Redis and the backend API are not published.
+# The demo reads its settings only from MAGLANE_DEMO_* names in the demo .env:
+# MAGLANE_DEMO_PROXY_ENCRYPTION_KEY, MAGLANE_DEMO_JWT_SECRET and
+# MAGLANE_DEMO_DB_USERNAME, MAGLANE_DEMO_DB_PASSWORD and MAGLANE_DEMO_DB_NAME.
+# PROXY_ENCRYPTION_KEY, JWT_SECRET and DB_* values exported in your shell for
+# another installation never reach the demo.
+#
+# Two local GOST HTTP proxies (demo-upstream-a and demo-upstream-b) stand in
+# for your provider endpoints, and demo-target is a tiny HTTP page on the
+# Compose network that shows which upstream a request came through. The
+# one-shot demo-seed service signs up a throwaway demo account, imports both
+# upstreams, checks them against demo-target and creates one rotating listener.
+# Running it again reuses what it created and prints the credentials again.
+#
+# Requires Docker Compose 2.24.4 or newer (for the !override and !reset tags).
+# Remove the demo from the maglane-demo folder with:
+#   docker compose --env-file .env -p maglane-demo -f docker-compose.yml -f docker-compose.demo.yml down -v
+# From a clone, use --env-file .env.demo instead of --env-file .env.
+
+name: maglane-demo
+
+services:
+  backend:
+    container_name: maglane_demo_backend
+    ports: !override
+      - "127.0.0.1:${MAGLANE_DEMO_LISTENER_PORT:-21000}:21000"
+    environment:
+      # The demo applies its schema on start, so a plain "up" works.
+      - DB_AUTO_MIGRATE=true
+      # One rotating listener port, published above.
+      - ROTATING_PROXY_PORT_START=21000
+      - ROTATING_PROXY_PORT_END=21000
+      - CORS_ALLOWED_ORIGINS=http://127.0.0.1:${MAGLANE_DEMO_DASHBOARD_PORT:-5150},http://localhost:${MAGLANE_DEMO_DASHBOARD_PORT:-5150}
+      # Keep the demo away from public proxy discovery.
+      - DEVELOPMENT_FIXTURES=false
+      # Always use the demo's own Redis and PostgreSQL containers. These are
+      # literal values, so REDIS_URL, REDIS_MODE, sentinel or DB_SSLMODE
+      # settings exported in your shell for another installation cannot point
+      # the demo checker at that installation's queue or database.
+      - REDIS_URL=redis://redis:6379
+      - redisUrl=redis://redis:6379
+      - REDIS_MODE=single
+      - REDIS_MASTER_NAME=
+      - REDIS_SENTINEL_ADDRS=
+      - REDIS_PASSWORD=
+      - REDIS_SENTINEL_PASSWORD=
+      - DB_HOST=postgres
+      - DB_PORT=5432
+      - DB_SSLMODE=disable
+      # Demo-only names, so DB_USERNAME, DB_PASSWORD or DB_NAME exported for
+      # another installation never become the demo's database credentials.
+      # The postgres service below uses the same values. The defaults match
+      # the base file's defaults.
+      - DB_NAME=${MAGLANE_DEMO_DB_NAME:-maglane}
+      - DB_USERNAME=${MAGLANE_DEMO_DB_USERNAME:-maglane_user}
+      - DB_PASSWORD=${MAGLANE_DEMO_DB_PASSWORD:-ChangeMeToAStrongDbPassword}
+      # Demo-only names for the secrets too, so a PROXY_ENCRYPTION_KEY or
+      # JWT_SECRET exported for another installation never encrypts the demo's
+      # data or signs its sessions. An empty JWT secret makes the backend
+      # generate one and keep it in its data volume.
+      - PROXY_ENCRYPTION_KEY=${MAGLANE_DEMO_PROXY_ENCRYPTION_KEY:?Set MAGLANE_DEMO_PROXY_ENCRYPTION_KEY in the demo .env}
+      - JWT_SECRET=${MAGLANE_DEMO_JWT_SECRET:-}
+      # No outbound email. Empty values turn email delivery off, so SMTP or
+      # sender settings exported for another installation cannot make the demo
+      # send alerts, invitations or password resets through a real mail server.
+      - MAIL_FROM_ADDRESS=
+      - MAIL_FROM_NAME=
+      - PUBLIC_APP_URL=
+      - SMTP_HOST=
+      - SMTP_PORT=
+      - SMTP_USERNAME=
+      - SMTP_PASSWORD=
+      # Keep the outbound guard on, even if another installation exports
+      # ALLOW_PRIVATE_NETWORK_EGRESS=true, so scraper, alert webhook and other
+      # direct requests from the demo cannot reach the host's private network.
+      - ALLOW_PRIVATE_NETWORK_EGRESS=false
+
+  frontend:
+    container_name: maglane_demo_frontend
+    ports: !override
+      - "127.0.0.1:${MAGLANE_DEMO_DASHBOARD_PORT:-5150}:80"
+
+  postgres:
+    container_name: maglane_demo_db
+    ports: !reset []
+    environment:
+      # The same demo-only names as the backend above.
+      POSTGRES_USER: ${MAGLANE_DEMO_DB_USERNAME:-maglane_user}
+      POSTGRES_PASSWORD: ${MAGLANE_DEMO_DB_PASSWORD:-ChangeMeToAStrongDbPassword}
+      POSTGRES_DB: ${MAGLANE_DEMO_DB_NAME:-maglane}
+
+  redis:
+    container_name: maglane_demo_redis
+    ports: !reset []
+    environment:
+      # Matches the backend's empty REDIS_PASSWORD above. The demo Redis is
+      # reachable only on the demo's Compose network.
+      - REDIS_PASSWORD=
+
+  searxng:
+    container_name: maglane_demo_searxng
+
+  demo-upstream-a:
+    image: gogost/gost:3.3.3@sha256:f266f957c6e4f8d433ed23202a5745fa4969d08f3f0ef034fb9357345e16ad67
+    container_name: maglane_demo_upstream_a
+    command: ["-L", "http://:8080"]
+    restart: unless-stopped
+
+  demo-upstream-b:
+    image: gogost/gost:3.3.3@sha256:f266f957c6e4f8d433ed23202a5745fa4969d08f3f0ef034fb9357345e16ad67
+    container_name: maglane_demo_upstream_b
+    command: ["-L", "http://:8080"]
+    restart: unless-stopped
+
+  # Judge and target in one: it echoes the request headers, which Maglane's
+  # "default" judge check looks for, and names the upstream that connected.
+  demo-target:
+    image: python:3.15.2-alpine3.23@sha256:32f06114a111c2467804d06194c5584f16804a78cfaf427fb1fcbb0b3391d0f1
+    container_name: maglane_demo_target
+    user: "65534:65534"
+    command: ["python", "-u", "/demo/target.py"]
+    configs:
+      - source: demo_target
+        target: /demo/target.py
+    restart: unless-stopped
+
+  demo-seed:
+    image: python:3.15.2-alpine3.23@sha256:32f06114a111c2467804d06194c5584f16804a78cfaf427fb1fcbb0b3391d0f1
+    profiles: ["seed"]
+    command: ["python", "-u", "/demo/seed.py"]
+    environment:
+      - DEMO_DASHBOARD_PORT=${MAGLANE_DEMO_DASHBOARD_PORT:-5150}
+      - DEMO_LISTENER_PORT=${MAGLANE_DEMO_LISTENER_PORT:-21000}
+      # The demo account and listener passwords are derived from the demo's
+      # throwaway key, so every run of the seed prints the same ones.
+      - DEMO_SECRET=${MAGLANE_DEMO_PROXY_ENCRYPTION_KEY:?Set MAGLANE_DEMO_PROXY_ENCRYPTION_KEY in the demo .env}
+    configs:
+      - source: demo_seed
+        target: /demo/seed.py
+    depends_on:
+      backend:
+        condition: service_started
+      demo-target:
+        condition: service_started
+      demo-upstream-a:
+        condition: service_started
+      demo-upstream-b:
+        condition: service_started
+    restart: "no"
+
+configs:
+  demo_target:
+    content: |
+      import http.server
+      import socket
+
+
+      def upstream_name(address):
+          # Docker's DNS maps a container address back to its name.
+          try:
+              name = socket.gethostbyaddr(address)[0].split(".")[0]
+          except OSError:
+              return address
+          prefix = "maglane_demo_"
+          if name.startswith(prefix):
+              return "demo-" + name[len(prefix):].replace("_", "-")
+          return name
+
+
+      class Handler(http.server.BaseHTTPRequestHandler):
+          server_version = "maglane-demo-target"
+          sys_version = ""
+          # Keep-alive lets a client reuse one tunnel for several requests.
+          protocol_version = "HTTP/1.1"
+
+          def respond(self, include_body):
+              client = self.client_address[0]
+              lines = [
+                  "Maglane demo target",
+                  "Served through: " + upstream_name(client),
+                  "Client address: " + client,
+                  "",
+                  "Request headers:",
+              ]
+              lines += [key + ": " + value for key, value in self.headers.items()]
+              body = ("\n".join(lines) + "\n").encode()
+              self.send_response(200)
+              self.send_header("Content-Type", "text/plain; charset=utf-8")
+              self.send_header("Content-Length", str(len(body)))
+              self.send_header("Cache-Control", "no-store")
+              self.end_headers()
+              if include_body:
+                  self.wfile.write(body)
+
+          def do_GET(self):
+              self.respond(True)
+
+          def do_HEAD(self):
+              self.respond(False)
+
+          def log_message(self, format, *args):
+              pass
+
+
+      http.server.ThreadingHTTPServer(("", 8080), Handler).serve_forever()
+
+  demo_seed:
+    content: |
+      # Seeds the demo through Maglane's public REST API. Safe to run again:
+      # it reuses the account, upstreams and listener it created before.
+      import hashlib
+      import hmac
+      import json
+      import os
+      import sys
+      import time
+      import urllib.error
+      import urllib.request
+      import uuid
+
+      API = "http://backend:5656/api"
+      TARGET = "http://demo-target:8080/"
+      UPSTREAMS = ["demo-upstream-a:8080", "demo-upstream-b:8080"]
+      LISTENER_NAME = "Demo listener"
+      LISTENER_INTERNAL = "backend:21000"
+      DASHBOARD_PORT = os.environ.get("DEMO_DASHBOARD_PORT", "5150")
+      LISTENER_PORT = os.environ.get("DEMO_LISTENER_PORT", "21000")
+      # The seed cannot tell an installer folder from a clone, so it prints the
+      # installer form; the demo guide shows the clone form.
+      COMPOSE = "docker compose --env-file .env -p maglane-demo -f docker-compose.yml -f docker-compose.demo.yml"
+      DEMO_GUIDE = "https://maglane.io/docs/getting-started/demo/#run-demo-commands"
+      DIRECT = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+      class SeedError(Exception):
+          pass
+
+
+      def log(message):
+          print("[demo-seed] " + message, flush=True)
+
+
+      def call(method, path, token=None, body=None, raw=None, content_type=None):
+          headers = {}
+          data = None
+          if body is not None:
+              data = json.dumps(body).encode()
+              headers["Content-Type"] = "application/json"
+          elif raw is not None:
+              data = raw
+              headers["Content-Type"] = content_type
+          if token:
+              headers["Authorization"] = "Bearer " + token
+          request = urllib.request.Request(API + path, data=data, headers=headers, method=method)
+          try:
+              with DIRECT.open(request, timeout=30) as response:
+                  status, payload = response.status, response.read()
+          except urllib.error.HTTPError as error:
+              status, payload = error.code, error.read()
+          try:
+              parsed = json.loads(payload) if payload.strip() else None
+          except ValueError:
+              parsed = payload.decode(errors="replace")
+          return status, parsed
+
+
+      def expect(result, statuses, what):
+          status, payload = result
+          if status not in statuses:
+              raise SeedError(what + " failed with HTTP " + str(status) + ": " + str(payload))
+          return payload
+
+
+      def wait_for_api(timeout=600):
+          log("Waiting for the Maglane API...")
+          deadline = time.monotonic() + timeout
+          while time.monotonic() < deadline:
+              try:
+                  status, _ = call("GET", "/checkLogin")
+                  if status in (200, 401):
+                      return
+              except OSError:
+                  pass
+              time.sleep(2)
+          raise SeedError("the API did not become ready within " + str(timeout) + " seconds")
+
+
+      def derive(purpose, length):
+          secret = os.environ.get("DEMO_SECRET", "").encode()
+          if not secret:
+              raise SeedError("DEMO_SECRET is not set")
+          return hmac.new(secret, ("maglane-demo:" + purpose).encode(), hashlib.sha256).hexdigest()[:length]
+
+
+      def load_state():
+          return {
+              "email": "demo@example.com",
+              # The dashboard requires upper and lower case letters and a digit.
+              "password": "Demo" + derive("dashboard", 16) + "7",
+              "listener_username": "demo",
+              "listener_password": derive("listener", 24),
+          }
+
+
+      def sign_in(state):
+          credentials = {"email": state["email"], "password": state["password"]}
+          status, payload = call("POST", "/login", body=credentials)
+          if status == 200:
+              log("Signed in as " + state["email"])
+              return payload["token"]
+          status, payload = call("POST", "/register", body=credentials)
+          if status == 201:
+              log("Created the demo account " + state["email"])
+              return payload["token"]
+          if status == 409:
+              raise SeedError("the demo database has an account this seed cannot sign in to. "
+                              "Reset the demo from the maglane-demo folder with: " + COMPOSE + " down -v")
+          raise SeedError("sign-up failed with HTTP " + str(status) + ": " + str(payload))
+
+
+      def configure_checks(token):
+          settings = {
+              "checker_settings": {
+                  "defaults": {"protocols": ["http"], "transport": "tcp", "timeout": 5000, "retries": 0},
+                  "rules": [],
+              },
+              "judges": [{"url": TARGET, "regex": "default"}],
+          }
+          # Sign-up adds the default public judges in the background. Save until
+          # only the demo target remains, so checks never leave the demo.
+          for _ in range(10):
+              expect(call("POST", "/workspace/settings", token, body=settings), (200,), "Saving checker settings")
+              time.sleep(1)
+              current = expect(call("GET", "/workspace/settings", token), (200,), "Reading checker settings")
+              urls = [judge.get("url") for judge in (current.get("judges") or [])]
+              if urls == [TARGET]:
+                  log("HTTP checks use the demo target as judge")
+                  break
+              time.sleep(2)
+          else:
+              raise SeedError("could not restrict the judges to " + TARGET)
+          status, payload = call("PUT", "/workspace/cadence", token,
+                                 body={"check_interval_seconds": 60, "scrape_interval_seconds": 0})
+          if status != 200:
+              log("Keeping the default check interval (HTTP " + str(status) + ": " + str(payload) + ")")
+
+
+      def import_upstreams(token):
+          page = expect(call("GET", "/getProxyPage/1?pageSize=50&includeHealth=false&includeReputation=false", token),
+                        (200,), "Listing proxies")
+          known = {str(proxy.get("ip")) + ":" + str(proxy.get("port")) for proxy in (page.get("proxies") or [])}
+          missing = [upstream for upstream in UPSTREAMS if upstream not in known]
+          if missing:
+              boundary = uuid.uuid4().hex
+              body = ("--" + boundary + "\r\n"
+                      "Content-Disposition: form-data; name=\"proxyTextarea\"\r\n\r\n"
+                      + "\n".join(missing) + "\r\n--" + boundary + "--\r\n").encode()
+              result = expect(call("POST", "/addProxies", token, raw=body,
+                                   content_type="multipart/form-data; boundary=" + boundary),
+                              (200,), "Importing the demo upstreams")
+              log("Imported " + str(result.get("proxyCount", result)) + " upstream(s): " + ", ".join(missing))
+          else:
+              log("Both demo upstreams are already imported")
+          expect(call("POST", "/global/proxies/requeue", token), (200,), "Starting checks")
+
+
+      def ensure_listener(token, state):
+          listing = expect(call("GET", "/rotatingProxies", token), (200,), "Listing rotating listeners")
+          for listener in listing.get("rotating_proxies") or []:
+              if listener.get("name") == LISTENER_NAME:
+                  if listener.get("auth_required") and listener.get("auth_username") == state["listener_username"]:
+                      log("Reusing the rotating listener on port " + str(listener.get("listen_port")))
+                      return listener
+                  expect(call("DELETE", "/rotatingProxies/" + str(listener["id"]), token), (204,),
+                         "Replacing the rotating listener")
+          instances = expect(call("GET", "/rotatingProxies/instances", token), (200,), "Listing instances")
+          available = [item for item in instances.get("instances") or [] if item.get("free_ports", 0) > 0]
+          if not available:
+              raise SeedError("no backend instance has a free listener port")
+          payload = {
+              "name": LISTENER_NAME,
+              "instance_id": available[0]["id"],
+              "protocol": "http",
+              "listen_protocol": "http",
+              "transport_protocol": "tcp",
+              "listen_transport_protocol": "tcp",
+              "auth_required": True,
+              "auth_username": state["listener_username"],
+              "auth_password": state["listener_password"],
+              "reputation_labels": [],
+          }
+          listener = expect(call("POST", "/rotatingProxies", token, body=payload), (201,), "Creating the rotating listener")
+          log("Created the rotating listener on port " + str(listener.get("listen_port")))
+          return listener
+
+
+      def wait_for_healthy_upstreams(token, listener_id, timeout=300):
+          log("Waiting until both upstreams pass their check...")
+          deadline = time.monotonic() + timeout
+          next_requeue = time.monotonic() + 30
+          while time.monotonic() < deadline:
+              listing = expect(call("GET", "/rotatingProxies", token), (200,), "Listing rotating listeners")
+              for listener in listing.get("rotating_proxies") or []:
+                  if listener.get("id") == listener_id and listener.get("alive_proxy_count", 0) >= len(UPSTREAMS):
+                      log("Both upstreams are healthy")
+                      return
+              if time.monotonic() >= next_requeue:
+                  call("POST", "/global/proxies/requeue", token)
+                  next_requeue = time.monotonic() + 30
+              time.sleep(2)
+          raise SeedError("the upstreams did not pass their checks within " + str(timeout) + " seconds")
+
+
+      def request_through_listener(state):
+          proxy = ("http://" + state["listener_username"] + ":" + state["listener_password"]
+                   + "@" + LISTENER_INTERNAL)
+          opener = urllib.request.build_opener(urllib.request.ProxyHandler({"http": proxy}))
+          with opener.open(TARGET, timeout=15) as response:
+              body = response.read().decode(errors="replace")
+          for line in body.splitlines():
+              if line.startswith("Served through: "):
+                  return line[len("Served through: "):]
+          raise SeedError("unexpected response through the listener: " + body[:200])
+
+
+      def verify_listener(state, attempts=20):
+          served = []
+          last_error = None
+          for _ in range(attempts):
+              try:
+                  served.append(request_through_listener(state))
+              except (OSError, SeedError) as error:
+                  last_error = error
+                  time.sleep(2)
+                  continue
+              if len(served) >= 2:
+                  return served
+          raise SeedError("requests through the listener failed: " + str(last_error))
+
+
+      def main():
+          wait_for_api()
+          state = load_state()
+          token = sign_in(state)
+          configure_checks(token)
+          import_upstreams(token)
+          listener = ensure_listener(token, state)
+          wait_for_healthy_upstreams(token, listener["id"])
+          served = verify_listener(state)
+          proxy_url = "http://" + state["listener_username"] + ":" + state["listener_password"] + "@127.0.0.1:" + LISTENER_PORT
+          print("\n".join([
+              "",
+              "Maglane demo is ready.",
+              "",
+              "Dashboard:  http://127.0.0.1:" + DASHBOARD_PORT,
+              "  Email:    " + state["email"],
+              "  Password: " + state["password"],
+              "",
+              "Rotating listener (HTTP, authentication required): 127.0.0.1:" + LISTENER_PORT,
+              "  Username: " + state["listener_username"],
+              "  Password: " + state["listener_password"],
+              "",
+              "Test requests went through: " + ", ".join(served),
+              "",
+              "Send a request through the listener:",
+              "  curl -x " + proxy_url + " " + TARGET,
+              "",
+              "Run these commands from the maglane-demo folder. From a clone, see " + DEMO_GUIDE,
+              "",
+              "Fail over: stop one upstream and repeat the request.",
+              "  " + COMPOSE + " stop demo-upstream-a",
+              "  " + COMPOSE + " start demo-upstream-a",
+              "",
+              "Print these details again:",
+              "  " + COMPOSE + " run --rm demo-seed",
+              "",
+              "Remove the demo:",
+              "  " + COMPOSE + " down -v",
+              "",
+          ]), flush=True)
+
+
+      if __name__ == "__main__":
+          try:
+              main()
+          except SeedError as error:
+              log("Error: " + str(error))
+              sys.exit(1)
