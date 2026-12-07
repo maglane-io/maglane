@@ -1,0 +1,50 @@
+title: "[Setup help]: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Need help wiring up Maglane with your proxy pool or crawlers? Describe what you are routing below and we can spend 15 minutes getting your setup working.
+
+        Do not paste proxy credentials, `PROXY_ENCRYPTION_KEY`, or private hostnames.
+
+  - type: textarea
+    id: routing-goal
+    attributes:
+      label: What do you want to route?
+      description: Tell us about your crawlers or applications, how they connect (HTTP, SOCKS, Scrapy, etc.), and where you got stuck.
+      placeholder: "e.g., Two Scrapy spiders sharing one rotating HTTP listener in front of provider gateway endpoints..."
+    validations:
+      required: true
+
+  - type: dropdown
+    id: discovery-source
+    attributes:
+      label: How did you find Maglane?
+      options:
+        - Reddit
+        - Hacker News
+        - GitHub search
+        - Google/Bing
+        - awesome-selfhosted/selfh.st
+        - blog post
+        - friend/colleague
+        - other
+    validations:
+      required: true
+
+  - type: textarea
+    id: proxy-sources
+    attributes:
+      label: Proxy sources you use (optional)
+      description: Provider endpoints, static IP lists, public sources, etc. Leave out credentials and private addresses.
+      placeholder: "e.g., Authenticated provider endpoints and a static IPv4 list"
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: followup-consent
+    attributes:
+      label: Follow-up
+      options:
+        - label: OK to follow up in about four weeks to ask how it is going
+          required: false

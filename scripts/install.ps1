@@ -1,3 +1,8 @@
+# Install Maglane:  irm https://maglane.io/install.ps1 | iex
+# Local demo:       & ([scriptblock]::Create((irm https://maglane.io/install.ps1))) -Demo
+#                   (or set $env:MAGLANE_DEMO = "1" before irm ... | iex)
+param([switch]$Demo)
+
 $ErrorActionPreference = "Stop"
 
 function Get-MaglaneSetting([string]$name, [string]$default = "") {
@@ -14,7 +19,8 @@ $repoName  = Get-MaglaneSetting "REPO_NAME" "maglane"
 $repoRef   = Get-MaglaneSetting "REPO_REF" "master"
 $repoRefPath = if ($repoRef -like "refs/*") { $repoRef } else { "refs/heads/$repoRef" }
 
-$installDir = Get-MaglaneSetting "INSTALL_DIR" "maglane"
+$demoMode = $Demo.IsPresent -or ((Get-MaglaneSetting "DEMO") -eq "1")
+$installDir = if ($demoMode) { Get-MaglaneSetting "DEMO_INSTALL_DIR" "maglane-demo" } else { Get-MaglaneSetting "INSTALL_DIR" "maglane" }
 
 if ([string]::IsNullOrWhiteSpace($installDir) -or $installDir -eq "\") {
   throw "MAGLANE_INSTALL_DIR must not be empty or '\'."
@@ -25,6 +31,8 @@ $composeUrl = Get-MaglaneSetting "COMPOSE_URL" "https://raw.githubusercontent.co
 $envExampleUrl = Get-MaglaneSetting "ENV_EXAMPLE_URL" "https://raw.githubusercontent.com/$repoOwner/$repoName/$repoRefPath/.env.example"
 
 $productionComposeUrl = Get-MaglaneSetting "PRODUCTION_COMPOSE_URL" "https://raw.githubusercontent.com/$repoOwner/$repoName/$repoRefPath/docker-compose.production.yml"
+
+$demoComposeUrl = Get-MaglaneSetting "DEMO_COMPOSE_URL" "https://raw.githubusercontent.com/$repoOwner/$repoName/$repoRefPath/docker-compose.demo.yml"
 
 function Test-Command([string]$name) {
   return $null -ne (Get-Command $name -ErrorAction SilentlyContinue)
@@ -47,7 +55,8 @@ function Invoke-NativeCommand {
     if ($Quiet) {
       & $FilePath @Arguments 1>$null 2>$null
     } else {
-      & $FilePath @Arguments
+      # Out-Host keeps the command's output out of this function's return value.
+      & $FilePath @Arguments | Out-Host
     }
     return $LASTEXITCODE
   } finally {
@@ -106,14 +115,6 @@ if ((Invoke-NativeCommand -FilePath "docker" -Arguments @("info") -Quiet) -ne 0)
 }
 
 $force = (Get-MaglaneSetting "FORCE") -eq "1"
-if (Test-Path -LiteralPath $installDir) {
-  if (-not $force) {
-    throw "Refusing to install into existing path: $installDir. Delete it or set MAGLANE_FORCE=1."
-  }
-  Remove-Item -LiteralPath $installDir -Recurse -Force
-}
-
-New-Item -ItemType Directory -Path $installDir | Out-Null
 
 function Download-File([string]$url, [string]$dest) {
   $params = @{ Uri = $url; OutFile = $dest }
@@ -122,6 +123,183 @@ function Download-File([string]$url, [string]$dest) {
   }
   Invoke-WebRequest @params
 }
+
+function New-RandomHex([int]$bytes) {
+  $buffer = New-Object byte[] $bytes
+  $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+  try { $rng.GetBytes($buffer) } finally { $rng.Dispose() }
+  return -join ($buffer | ForEach-Object { $_.ToString("x2") })
+}
+
+$demoProject = "maglane-demo"
+$demoMarker = ".maglane-demo"
+$demoMarkerVersion = "1"
+$demoMinCompose = [version]"2.24.4"
+
+function Get-ComposeVersionText {
+  $oldPreference = $ErrorActionPreference
+  $ErrorActionPreference = "Continue"
+  try {
+    return (& $composeFile @($composeBaseArgs + @("version", "--short")) 2>$null | Out-String).Trim()
+  } finally {
+    $ErrorActionPreference = $oldPreference
+  }
+}
+
+# True when the Compose version text ("2.24.4", "v2.29.1", "2.24.6-desktop.1")
+# is at least the given version.
+function Test-ComposeVersion([string]$text, [version]$minimum) {
+  if ($text -notmatch '^v?(\d+)\.(\d+)(?:\.(\d+))?') { return $false }
+  $patch = if ($Matches[3]) { [int]$Matches[3] } else { 0 }
+  $found = [version]::new([int]$Matches[1], [int]$Matches[2], $patch)
+  return $found -ge $minimum
+}
+
+# A folder is a demo folder only when this installer wrote it: it holds the
+# marker file and a .env that names the maglane-demo Compose project.
+function Test-InstallerDemoFolder([string]$dir) {
+  if (-not (Test-Path -LiteralPath $dir -PathType Container)) { return $false }
+  $marker = Join-Path $dir $demoMarker
+  $envFile = Join-Path $dir ".env"
+  if (-not (Test-Path -LiteralPath $marker -PathType Leaf)) { return $false }
+  if (-not (Test-Path -LiteralPath $envFile -PathType Leaf)) { return $false }
+  $markerOk = @(Get-Content -LiteralPath $marker | Where-Object { $_ -match '^version=\d+$' }).Count -gt 0
+  $envOk = @(Get-Content -LiteralPath $envFile | Where-Object { $_ -ceq "COMPOSE_PROJECT_NAME=$demoProject" }).Count -gt 0
+  return $markerOk -and $envOk
+}
+
+# Demo folders created before the demo-only names stored the settings under
+# the names the base Compose file reads. Copy them to the MAGLANE_DEMO_* names
+# the overlay reads, so the existing database still accepts its credentials
+# and the stored proxies still decrypt with the same key. Like Compose, the
+# last assignment of a name wins.
+function Update-DemoEnvFile([string]$envFile) {
+  $text = [IO.File]::ReadAllText($envFile)
+  $lines = @($text -split "\r?\n")
+  $added = @()
+  foreach ($name in @("DB_USERNAME", "DB_PASSWORD", "DB_NAME", "PROXY_ENCRYPTION_KEY", "JWT_SECRET")) {
+    if (@($lines | Where-Object { $_.StartsWith("MAGLANE_DEMO_$name=", [StringComparison]::Ordinal) }).Count -gt 0) { continue }
+    $old = @($lines | Where-Object { $_.StartsWith("$name=", [StringComparison]::Ordinal) } | Select-Object -Last 1)
+    if ($old.Count -eq 0) { continue }
+    $added += "MAGLANE_DEMO_$name=" + $old[0].Substring("$name=".Length)
+  }
+  if ($added.Count -eq 0) { return }
+  $prefix = if ($text.Length -gt 0 -and -not $text.EndsWith("`n")) { "`n" } else { "" }
+  $block = @("# Demo-only names, copied from the lines above.") + $added
+  [IO.File]::AppendAllText($envFile, $prefix + ($block -join "`n") + "`n", [Text.UTF8Encoding]::new($false))
+}
+
+# Runs a demo Compose command. It always names the demo project, both Compose
+# files and the demo .env, and hides inherited COMPOSE_* variables while it
+# runs (they are restored afterwards), so an exported COMPOSE_PROJECT_NAME or
+# COMPOSE_FILE can never point it at another installation. Paths are relative
+# to the demo folder, which must be the current location.
+function Invoke-DemoCompose([string[]]$Arguments, [string]$What) {
+  $saved = @(Get-ChildItem -Path Env: | Where-Object { $_.Name -like "COMPOSE_*" })
+  foreach ($variable in $saved) { Remove-Item -LiteralPath "Env:$($variable.Name)" }
+  try {
+    $demoArgs = @("--env-file", ".env", "-p", $demoProject, "-f", "docker-compose.yml", "-f", "docker-compose.demo.yml")
+    Invoke-NativeOrThrow -FilePath $composeFile -Arguments @($composeBaseArgs + $demoArgs + $Arguments) -What $What
+  } finally {
+    foreach ($variable in $saved) { Set-Item -LiteralPath "Env:$($variable.Name)" -Value $variable.Value }
+  }
+}
+
+if ($demoMode) {
+  $composeVersion = Get-ComposeVersionText
+  if (-not (Test-ComposeVersion $composeVersion $demoMinCompose)) {
+    $found = if ($composeVersion) { $composeVersion } else { "unknown" }
+    throw "The demo needs Docker Compose $demoMinCompose or newer; found: $found. It uses the Compose !override and !reset tags to publish only 127.0.0.1 ports. Update Docker Desktop or the Docker Compose plugin and try again."
+  }
+
+  $demoReused = $false
+  if (Test-Path -LiteralPath $installDir) {
+    if (-not (Test-InstallerDemoFolder $installDir)) {
+      throw "Refusing to use $installDir`: it exists but was not created by the Maglane demo installer. Nothing was changed. Delete it or set MAGLANE_DEMO_INSTALL_DIR to another folder."
+    }
+    if ($force) {
+      Write-Host "Removing the existing demo and its data..."
+      Push-Location -LiteralPath $installDir
+      try {
+        Invoke-DemoCompose @("down", "-v", "--remove-orphans") "docker compose down"
+      } finally {
+        Pop-Location
+      }
+      Remove-Item -LiteralPath $installDir -Recurse -Force
+    } else {
+      Write-Host "Found an existing demo in $installDir; reusing its settings and data."
+      $demoReused = $true
+      Update-DemoEnvFile (Join-Path (Resolve-Path -LiteralPath $installDir).ProviderPath ".env")
+    }
+  }
+
+  if (-not $demoReused) {
+    New-Item -ItemType Directory -Path $installDir -Force | Out-Null
+    # Throwaway secrets: the demo holds no real proxies or credentials.
+    $separator = [IO.Path]::PathSeparator
+    $demoKey = New-RandomHex 32
+    $demoEnv = @(
+      "# Maglane demo settings, generated by install.ps1 -Demo.",
+      "# Remove the demo from this folder with:",
+      "#   docker compose --env-file .env -p $demoProject -f docker-compose.yml -f docker-compose.demo.yml down -v",
+      "COMPOSE_PROJECT_NAME=$demoProject",
+      "COMPOSE_FILE=docker-compose.yml${separator}docker-compose.demo.yml",
+      # Demo-only names: values exported for another installation must never
+      # become the demo's key, JWT secret or database credentials. The base
+      # file still requires PROXY_ENCRYPTION_KEY; the overlay replaces it.
+      "PROXY_ENCRYPTION_KEY=$demoKey",
+      "MAGLANE_DEMO_PROXY_ENCRYPTION_KEY=$demoKey",
+      "MAGLANE_DEMO_JWT_SECRET=$(New-RandomHex 32)",
+      "MAGLANE_DEMO_DB_NAME=maglane",
+      "MAGLANE_DEMO_DB_USERNAME=maglane_demo_$(New-RandomHex 4)",
+      "MAGLANE_DEMO_DB_PASSWORD=$(New-RandomHex 20)"
+    )
+    $utf8 = [Text.UTF8Encoding]::new($false)
+    $installPath = (Resolve-Path -LiteralPath $installDir).ProviderPath
+    [IO.File]::WriteAllText((Join-Path $installPath ".env"), (($demoEnv -join "`n") + "`n"), $utf8)
+    $markerLines = @(
+      "# Created by the Maglane demo installer (install.ps1 -Demo).",
+      "# The installer reuses or removes this folder only while this file exists.",
+      "version=$demoMarkerVersion"
+    )
+    [IO.File]::WriteAllText((Join-Path $installPath $demoMarker), (($markerLines -join "`n") + "`n"), $utf8)
+  }
+
+  Write-Host "Downloading docker-compose.yml..."
+  Download-File $composeUrl (Join-Path $installDir "docker-compose.yml")
+  Write-Host "Downloading docker-compose.demo.yml..."
+  Download-File $demoComposeUrl (Join-Path $installDir "docker-compose.demo.yml")
+
+  Set-Location -LiteralPath $installDir
+  Write-Host "Pulling images..."
+  Invoke-DemoCompose @("pull") "docker compose pull"
+  Write-Host "Starting the Maglane demo..."
+  Invoke-DemoCompose @("up", "-d") "docker compose up"
+  if ($demoReused) {
+    # Compose does not notice changes to inline configs; restart the target.
+    Invoke-DemoCompose @("up", "-d", "--no-deps", "--force-recreate", "demo-target") "docker compose up demo-target"
+  }
+  Write-Host "Seeding the demo (the first start takes a minute or two)..."
+  Invoke-DemoCompose @("run", "--rm", "demo-seed") "demo seed"
+
+  $demoDisplay = ((@($composeFile) + $composeBaseArgs + @("--env-file", ".env", "-p", $demoProject, "-f", "docker-compose.yml", "-f", "docker-compose.demo.yml")) -join " ")
+  Write-Host "The demo runs in: $installDir"
+  Write-Host "Run these from that folder (cd `"$installDir`"):"
+  Write-Host "  Stop it:   $demoDisplay stop"
+  Write-Host "  Remove it: $demoDisplay down -v"
+  Write-Host "             then delete the folder."
+  Write-Host "Nothing from the demo carries over to a normal install."
+  return
+}
+
+if (Test-Path -LiteralPath $installDir) {
+  if (-not $force) {
+    throw "Refusing to install into existing path: $installDir. Delete it or set MAGLANE_FORCE=1."
+  }
+  Remove-Item -LiteralPath $installDir -Recurse -Force
+}
+
+New-Item -ItemType Directory -Path $installDir | Out-Null
 
 Write-Host "Downloading docker-compose.yml..."
 Download-File $composeUrl (Join-Path $installDir "docker-compose.yml")
