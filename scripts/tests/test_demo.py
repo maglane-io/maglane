@@ -6,6 +6,8 @@ loopback ports 5150 and 21000 and refuses to run while another maglane-demo
 project exists.
 """
 
+import contextlib
+import io
 import json
 import os
 from pathlib import Path
@@ -293,6 +295,142 @@ class DemoComposeTests(unittest.TestCase):
         # Compose interpolates inline config content; the scripts must not use "$".
         scripts = (ROOT / "docker-compose.demo.yml").read_text().split("\nconfigs:\n", 1)[1]
         self.assertNotIn("$", scripts)
+
+
+def load_seed():
+    """Runs the seed script from docker-compose.demo.yml as a module without starting it."""
+    text = (ROOT / "docker-compose.demo.yml").read_text()
+    block = text.split("\n  demo_seed:\n    content: |\n", 1)[1]
+    lines = []
+    for line in block.splitlines():
+        if line and not line.startswith("      "):
+            break
+        lines.append(line[6:])
+    namespace = {"__name__": "demo_seed"}
+    exec(compile("\n".join(lines), "demo_seed", "exec"), namespace)
+    return namespace
+
+
+class FakeClock:
+    def __init__(self):
+        self.now = 0.0
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+
+class FakeDemoAPI:
+    """Just enough of the Maglane API for the seed's check steps."""
+
+    PUBLIC_JUDGES = [{"url": "https://pool.proxyspace.pro/judge.php", "regex": "default"},
+                     {"url": "http://azenv.net", "regex": "default"}]
+
+    def __init__(self, seed):
+        self.judges = []
+        self.listener_polls = 0
+        self.requeued = []
+        self.bulk_requeues = 0
+        self.requeue_status = 200
+        # Called on every listener poll with the poll number; returns the alive count.
+        self.alive = lambda poll: 0
+        self.target = seed["TARGET"]
+
+    def __call__(self, method, path, token=None, body=None, raw=None, content_type=None):
+        if (method, path) == ("GET", "/workspace/settings"):
+            return 200, {"judges": [dict(judge) for judge in self.judges]}
+        if (method, path) == ("POST", "/workspace/settings"):
+            self.judges = [dict(judge) for judge in body["judges"]]
+            return 200, {}
+        if (method, path) == ("PUT", "/workspace/cadence"):
+            return 200, {}
+        if method == "GET" and path.startswith("/getProxyPage/"):
+            return 200, {"proxies": [{"id": 3, "ip": "198.51.100.7", "port": 3128},
+                                     {"id": 7, "ip": "demo-upstream-a", "port": 8080},
+                                     {"id": 9, "ip": "demo-upstream-b", "port": 8080}]}
+        if (method, path) == ("POST", "/global/proxies/requeue"):
+            self.bulk_requeues += 1
+            return 200, {}
+        match = re.fullmatch(r"/global/proxies/(\d+)/requeue", path)
+        if method == "POST" and match:
+            self.requeued.append(int(match.group(1)))
+            return self.requeue_status, {}
+        if (method, path) == ("GET", "/rotatingProxies"):
+            self.listener_polls += 1
+            return 200, {"rotating_proxies": [{"id": 1, "alive_proxy_count": self.alive(self.listener_polls)}]}
+        raise AssertionError("unexpected request " + method + " " + path)
+
+
+class DemoSeedTests(unittest.TestCase):
+    def setUp(self):
+        self.seed = load_seed()
+        self.api = FakeDemoAPI(self.seed)
+        self.clock = FakeClock()
+        self.seed["call"] = self.api
+        self.seed["time"] = self.clock
+        self.output = io.StringIO()
+        self.enterContext(contextlib.redirect_stdout(self.output))
+
+    def prepare(self):
+        self.seed["configure_checks"]("token")
+        ids = self.seed["import_upstreams"]("token")
+        self.seed["check_upstreams_now"]("token", ids)
+        return ids
+
+    def test_seed_checks_only_the_demo_upstreams(self):
+        ids = self.prepare()
+        self.assertEqual(ids, [7, 9])
+        self.api.alive = lambda poll: 2 if poll >= 3 else 0
+        self.seed["wait_for_healthy_upstreams"]("token", 1, ids)
+        self.assertEqual(self.api.requeued, [7, 9])
+        self.assertEqual(self.api.bulk_requeues, 0)
+        self.assertEqual(self.api.judges, [{"url": self.api.target, "regex": "default"}])
+
+    def test_seed_restores_the_demo_judge_before_reporting_success(self):
+        ids = self.prepare()
+
+        def alive(poll):
+            # An older backend adds the public judges after the first save and
+            # the upstreams pass a check against them.
+            if poll == 1:
+                self.api.judges += FakeDemoAPI.PUBLIC_JUDGES
+            return 2
+
+        self.api.alive = alive
+        self.seed["wait_for_healthy_upstreams"]("token", 1, ids)
+        self.assertEqual(self.api.judges, [{"url": self.api.target, "regex": "default"}])
+        self.assertEqual(self.api.requeued, [7, 9, 7, 9])
+        self.assertGreaterEqual(self.api.listener_polls, 2)
+        self.assertIn("restricting the judges to the demo target again", self.output.getvalue())
+
+    def test_seed_restores_a_changed_judge_regex(self):
+        ids = self.prepare()
+        self.api.judges = [{"url": self.api.target, "regex": "something else"}]
+        self.api.alive = lambda poll: 2
+        self.seed["wait_for_healthy_upstreams"]("token", 1, ids)
+        self.assertEqual(self.api.judges, [{"url": self.api.target, "regex": "default"}])
+
+    def test_seed_requeues_every_30_seconds_until_the_deadline(self):
+        ids = self.prepare()
+        with self.assertRaisesRegex(self.seed["SeedError"], "within 300 seconds"):
+            self.seed["wait_for_healthy_upstreams"]("token", 1, ids)
+        rounds = len(self.api.requeued) // 2
+        self.assertEqual(self.api.requeued, [7, 9] * rounds)
+        self.assertGreaterEqual(rounds, 9)
+        self.assertLessEqual(rounds, 11)
+        self.assertEqual(self.api.bulk_requeues, 0)
+
+    def test_seed_stops_when_a_check_cannot_be_queued(self):
+        self.seed["configure_checks"]("token")
+        ids = self.seed["import_upstreams"]("token")
+        self.api.requeue_status = 503
+        with self.assertRaisesRegex(self.seed["SeedError"], "Queueing a check of proxy 7 failed with HTTP 503"):
+            self.seed["check_upstreams_now"]("token", ids)
+
+    def test_seed_never_requeues_every_proxy(self):
+        self.assertNotIn('"/global/proxies/requeue"', (ROOT / "docker-compose.demo.yml").read_text())
 
 
 class DemoInstallerTests(unittest.TestCase):
@@ -669,11 +807,33 @@ class DemoDockerSmokeTest(unittest.TestCase):
             subprocess.run([DOCKER, "compose", *DEMO_ARGS, "down", "-v", "--remove-orphans"], cwd=self.install_dir,
                            env=clean_environment(), capture_output=True, timeout=180)
 
+    def demo_logs(self):
+        """The backend image and recent backend, target and upstream logs, for failure messages."""
+        if not self.install_dir.exists():
+            return "\n(no demo folder, so no demo logs)"
+        parts = []
+        commands = (
+            ("backend image", [DOCKER, "inspect", "--format", "{{.Image}} {{.Config.Image}}", "maglane_demo_backend"],
+             None),
+            ("logs", [DOCKER, "compose", *DEMO_ARGS, "logs", "--no-color", "--timestamps", "--tail", "150",
+                      "backend", "demo-target", "demo-upstream-a", "demo-upstream-b"], self.install_dir),
+        )
+        for title, command, cwd in commands:
+            try:
+                result = subprocess.run(command, cwd=cwd, env=clean_environment(), capture_output=True, text=True,
+                                        timeout=120)
+                text = (result.stdout + result.stderr).strip()
+            except (OSError, subprocess.SubprocessError) as error:
+                text = "could not collect: " + str(error)
+            parts.append(title + ":\n" + text[-12000:])
+        return "\n\n--- demo diagnostics ---\n" + "\n\n".join(parts)
+
     def install(self, environment=None):
         result = subprocess.run(["bash", str(ROOT / "scripts/install.sh"), "--demo"], cwd=self.directory,
                                 env=environment or self.environment, capture_output=True, text=True, timeout=900)
-        self.assertEqual(result.returncode, 0, result.stdout[-4000:] + result.stderr[-4000:])
-        self.assertIn("Maglane demo is ready.", result.stdout)
+        if result.returncode != 0 or "Maglane demo is ready." not in result.stdout:
+            self.fail("the demo install failed with exit code " + str(result.returncode) + ":\n"
+                      + result.stdout[-4000:] + result.stderr[-4000:] + self.demo_logs())
         match = re.search(r"curl -x (http://\S+) (http://\S+)", result.stdout)
         self.assertIsNotNone(match, result.stdout)
         return result.stdout, match.group(1), match.group(2)
@@ -703,7 +863,7 @@ class DemoDockerSmokeTest(unittest.TestCase):
             if run >= streak:
                 return seen
             time.sleep(2)
-        self.fail(f"fresh requests did not settle on {expected}: {seen}")
+        self.fail(f"fresh requests did not settle on {expected}: {seen}" + self.demo_logs())
 
     def test_demo_routes_fails_over_reruns_and_tears_down_alone(self):
         output, proxy, target = self.install()
