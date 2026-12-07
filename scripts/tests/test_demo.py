@@ -82,9 +82,12 @@ def clean_environment():
     return environment
 
 
+ANSI_ESCAPE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+
+
 def flat_output(result):
-    """stdout and stderr with PowerShell's error line wrapping undone."""
-    text = (result.stdout + result.stderr).replace("|", " ")
+    """stdout and stderr with PowerShell's colors and error line wrapping undone."""
+    text = ANSI_ESCAPE.sub("", result.stdout + result.stderr).replace("|", " ")
     return " ".join(text.split())
 
 
