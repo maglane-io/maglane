@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom">
+  <channel>
+    <title>Maglane Blog</title>
+    <link>https://maglane.io/blog/</link>
+    <description>Migration guides and operational notes for running self-hosted rotating proxy pools with Maglane.</description>
+    <language>en-us</language>
+    <lastBuildDate>Sun, 06 Dec 2026 00:00:00 GMT</lastBuildDate>
+    <atom:link href="https://maglane.io/blog/rss.xml" rel="self" type="application/rss+xml" />
+    <item>
+      <title>Migrating from Scrapoxy to Maglane</title>
+      <link>https://maglane.io/blog/migrating-from-scrapoxy-to-maglane/</link>
+      <guid isPermaLink="true">https://maglane.io/blog/migrating-from-scrapoxy-to-maglane/</guid>
+      <pubDate>Sun, 06 Dec 2026 00:00:00 GMT</pubDate>
+      <description>Scrapoxy was discontinued in February 2026. Map Scrapoxy concepts to Maglane, see what Maglane does not replace, and move one job with a rollback plan.</description>
+      <category>migration</category>
+      <category>scrapoxy</category>
+      <category>self-hosted</category>
+      <category>proxy-rotation</category>
+    </item>
+    <item>
+      <title>Moving a file-based mubeng proxy pool to Maglane</title>
+      <link>https://maglane.io/blog/moving-mubeng-proxy-pool-to-maglane/</link>
+      <guid isPermaLink="true">https://maglane.io/blog/moving-mubeng-proxy-pool-to-maglane/</guid>
+      <pubDate>Sun, 06 Dec 2026 00:00:00 GMT</pubDate>
+      <description>Convert a mubeng proxies.txt file for Maglane, configure protocol checks and rotating listeners, and see what behaves differently after switching.</description>
+      <category>migration</category>
+      <category>mubeng</category>
+      <category>proxy-pool</category>
+      <category>tutorial</category>
+    </item>
+  </channel>
+</rss>
