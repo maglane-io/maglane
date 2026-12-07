@@ -1,0 +1,160 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1160 552" width="1160" height="552" role="img" aria-labelledby="arch-title arch-desc">
+  <title id="arch-title">Maglane system architecture</title>
+  <desc id="arch-desc">Your browser connects over HTTP to the Angular dashboard on port 5050, which proxies /api to the single Go Maglane core process inside Docker Compose. Maglane core connects to PostgreSQL, Redis, and optional SearXNG. Client applications connect on ports 20000 to 20100 and traffic is rotated and checked through upstream proxies.</desc>
+  <defs>
+    <style>
+      .sans { font-family: ui-sans-serif, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; }
+      .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+      .frame { fill: #f6f8fa; stroke: #d0d7de; stroke-width: 1; }
+      .frame-pill { fill: #ffffff; stroke: #d0d7de; stroke-width: 1; }
+      .frame-tag { font-size: 14.6px; font-weight: 500; fill: #656d76; letter-spacing: 0.06em; }
+      .box-core { fill: #ffffff; stroke: #348566; stroke-width: 1.7; }
+      .box-svc { fill: #ffffff; stroke: #6e7781; stroke-width: 1.2; }
+      .box-opt { fill: #fafbfc; stroke: #8c959f; stroke-width: 1.2; stroke-dasharray: 5 4; }
+      .swatch-opt { fill: #fafbfc; stroke: #8c959f; stroke-width: 1.2; stroke-dasharray: 3 2.5; }
+      .box-ext { fill: #ffffff; stroke: #b6bfc8; stroke-width: 1.1; }
+      .chip-bg { fill: #f6f8fa; stroke: #d8dee4; stroke-width: 1; }
+      .chip { font-size: 14.6px; font-weight: 500; fill: #656d76; letter-spacing: 0.04em; }
+      .title { font-size: 21px; font-weight: 600; fill: #1f2328; }
+      .sub { font-size: 14.8px; font-weight: 400; fill: #57606a; }
+      .edge { fill: none; stroke: #6e7781; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+      .edge-opt { fill: none; stroke: #6e7781; stroke-width: 1.5; stroke-dasharray: 5 4; stroke-linecap: round; }
+      .edge-green { fill: none; stroke: #348566; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
+      .patch-bg { fill: #ffffff; }
+      .patch-frame { fill: #f6f8fa; }
+      .edge-label { font-size: 14.6px; font-weight: 500; fill: #4b5563; letter-spacing: 0.03em; }
+      .edge-label-green { font-size: 14.6px; font-weight: 500; fill: #266b51; letter-spacing: 0.03em; }
+      .hairline { stroke: #d8dee4; stroke-width: 1; }
+      .legend { font-size: 14.6px; font-weight: 400; fill: #57606a; }
+    </style>
+    <marker id="arrow-muted" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
+      <path d="M 1 1.5 L 8.8 5 L 1 8.5 z" fill="#6e7681"/>
+    </marker>
+    <marker id="arrow-green" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
+      <path d="M 1 1.5 L 8.8 5 L 1 8.5 z" fill="#348566"/>
+    </marker>
+  </defs>
+
+  <!-- Canvas background -->
+  <rect x="0" y="0" width="1160" height="552" fill="#ffffff"/>
+
+  <!-- Docker Compose frame -->
+  <rect x="264" y="22" width="876" height="330" rx="12" class="frame"/>
+  <rect x="284" y="10" width="156" height="24" rx="5" class="frame-pill"/>
+  <text x="362" y="27" text-anchor="middle" class="mono frame-tag">DOCKER COMPOSE</text>
+
+  <!-- Connectors -->
+  <!-- Your browser -> Dashboard (HTTP) -->
+  <path d="M 204 102 L 284 102" class="edge" marker-end="url(#arrow-muted)"/>
+  <rect x="211" y="91" width="46" height="22" rx="4" class="patch-bg"/>
+  <text x="234" y="107" text-anchor="middle" class="mono edge-label">HTTP</text>
+
+  <!-- Dashboard -> Maglane core (/API) -->
+  <path d="M 373 146 L 373 262 Q 373 272 383 272 L 481 272" class="edge" marker-end="url(#arrow-muted)"/>
+  <rect x="349" y="197" width="48" height="22" rx="4" class="patch-frame"/>
+  <text x="373" y="213" text-anchor="middle" class="mono edge-label">/API</text>
+
+  <!-- Maglane core -> SearXNG (SEARCH, dashed) -->
+  <path d="M 595 218 L 595 148" class="edge-opt" marker-end="url(#arrow-muted)"/>
+  <rect x="561" y="173" width="68" height="22" rx="4" class="patch-frame"/>
+  <text x="595" y="189" text-anchor="middle" class="mono edge-label">SEARCH</text>
+
+  <!-- Maglane core -> PostgreSQL (SQL) -->
+  <path d="M 707 248 L 751 248 Q 761 248 761 238 L 761 112 Q 761 102 771 102 L 814 102" class="edge" marker-end="url(#arrow-muted)"/>
+  <rect x="740" y="165" width="42" height="22" rx="4" class="patch-frame"/>
+  <text x="761" y="181" text-anchor="middle" class="mono edge-label">SQL</text>
+
+  <!-- Maglane core -> Redis (QUEUE) -->
+  <path d="M 707 282 L 814 282" class="edge" marker-end="url(#arrow-muted)"/>
+  <rect x="729" y="271" width="58" height="22" rx="4" class="patch-frame"/>
+  <text x="758" y="287" text-anchor="middle" class="mono edge-label">QUEUE</text>
+
+  <!-- Your clients -> Maglane core (:20000–20100, green) -->
+  <path d="M 292 436 L 563 436 Q 573 436 573 426 L 573 328" class="edge-green" marker-end="url(#arrow-green)"/>
+  <rect x="365" y="425" width="126" height="22" rx="4" class="patch-bg"/>
+  <text x="428" y="441" text-anchor="middle" class="mono edge-label-green">:20000–20100</text>
+
+  <!-- Maglane core -> Upstream proxies (ROTATE · CHECK, green) -->
+  <path d="M 617 326 L 617 426 Q 617 436 627 436 L 806 436" class="edge-green" marker-end="url(#arrow-green)"/>
+  <rect x="642" y="425" width="140" height="22" rx="4" class="patch-bg"/>
+  <text x="712" y="441" text-anchor="middle" class="mono edge-label-green">ROTATE · CHECK</text>
+
+  <!-- Nodes -->
+  <!-- Your browser (outside, top-left) -->
+  <rect x="20" y="58" width="184" height="88" rx="9" class="box-ext"/>
+  <rect x="30" y="68" width="42" height="20" rx="4" class="chip-bg"/>
+  <text x="51" y="83" text-anchor="middle" class="mono chip">EXT</text>
+  <text x="112" y="110" text-anchor="middle" class="sans title">Your browser</text>
+  <text x="112" y="131" text-anchor="middle" class="mono sub">dashboard · :5050</text>
+
+  <!-- Dashboard (inside, top-left) -->
+  <rect x="286" y="58" width="174" height="88" rx="9" class="box-svc"/>
+  <rect x="296" y="68" width="34" height="20" rx="4" class="chip-bg"/>
+  <text x="313" y="83" text-anchor="middle" class="mono chip">UI</text>
+  <text x="373" y="110" text-anchor="middle" class="sans title">Dashboard</text>
+  <text x="373" y="131" text-anchor="middle" class="mono sub">angular · nginx</text>
+
+  <!-- SearXNG (inside, top-center, optional) -->
+  <rect x="504" y="58" width="182" height="88" rx="9" class="box-opt"/>
+  <rect x="514" y="68" width="42" height="20" rx="4" class="chip-bg"/>
+  <text x="535" y="83" text-anchor="middle" class="mono chip">OPT</text>
+  <text x="595" y="110" text-anchor="middle" class="sans title">SearXNG</text>
+  <text x="595" y="131" text-anchor="middle" class="mono sub">source discovery</text>
+
+  <!-- PostgreSQL (inside, top-right) -->
+  <rect x="816" y="58" width="302" height="88" rx="9" class="box-svc"/>
+  <rect x="826" y="68" width="34" height="20" rx="4" class="chip-bg"/>
+  <text x="843" y="83" text-anchor="middle" class="mono chip">DB</text>
+  <text x="967" y="110" text-anchor="middle" class="sans title">PostgreSQL</text>
+  <text x="967" y="131" text-anchor="middle" class="mono sub">routes · workspaces · history</text>
+
+  <!-- Maglane core (inside, center) -->
+  <rect x="483" y="218" width="224" height="108" rx="9" class="box-core"/>
+  <rect x="493" y="228" width="34" height="20" rx="4" class="chip-bg"/>
+  <text x="510" y="243" text-anchor="middle" class="mono chip">GO</text>
+  <text x="595" y="270" text-anchor="middle" class="sans title">Maglane core</text>
+  <text x="595" y="292" text-anchor="middle" class="mono sub">api :5656 · checker</text>
+  <text x="595" y="311" text-anchor="middle" class="mono sub">scraper · listeners</text>
+
+  <!-- Redis (inside, mid-right) -->
+  <rect x="816" y="228" width="302" height="88" rx="9" class="box-svc"/>
+  <rect x="826" y="238" width="34" height="20" rx="4" class="chip-bg"/>
+  <text x="843" y="253" text-anchor="middle" class="mono chip">DB</text>
+  <text x="967" y="280" text-anchor="middle" class="sans title">Redis</text>
+  <text x="967" y="301" text-anchor="middle" class="mono sub">check queue · leases · stats</text>
+
+  <!-- Your clients (outside, bottom-left) -->
+  <rect x="20" y="392" width="272" height="88" rx="9" class="box-ext"/>
+  <rect x="30" y="402" width="42" height="20" rx="4" class="chip-bg"/>
+  <text x="51" y="417" text-anchor="middle" class="mono chip">EXT</text>
+  <text x="156" y="444" text-anchor="middle" class="sans title">Your clients</text>
+  <text x="156" y="465" text-anchor="middle" class="mono sub">crawlers · scrapers · apps</text>
+
+  <!-- Upstream proxies (outside, bottom-right) -->
+  <rect x="808" y="392" width="310" height="88" rx="9" class="box-ext"/>
+  <rect x="818" y="402" width="52" height="20" rx="4" class="chip-bg"/>
+  <text x="844" y="417" text-anchor="middle" class="mono chip">POOL</text>
+  <text x="963" y="444" text-anchor="middle" class="sans title">Upstream proxies</text>
+  <text x="963" y="465" text-anchor="middle" class="mono sub">http · https · socks4 · socks5</text>
+
+  <!-- Legend -->
+  <line x1="20" y1="504" x2="1140" y2="504" class="hairline"/>
+
+  <rect x="20" y="520" width="18" height="14" rx="3" class="box-core"/>
+  <text x="46" y="532" class="sans legend">Maglane core (one Go process)</text>
+
+  <rect x="294" y="520" width="18" height="14" rx="3" class="box-svc"/>
+  <text x="320" y="532" class="sans legend">Service / store</text>
+
+  <rect x="456" y="520" width="18" height="14" rx="3" class="swatch-opt"/>
+  <text x="482" y="532" class="sans legend">Optional profile</text>
+
+  <rect x="626" y="520" width="18" height="14" rx="3" class="box-ext"/>
+  <text x="652" y="532" class="sans legend">External</text>
+
+  <line x1="772" y1="527" x2="806" y2="527" class="edge" marker-end="url(#arrow-muted)"/>
+  <text x="816" y="532" class="sans legend">Control &amp; storage</text>
+
+  <line x1="984" y1="527" x2="1018" y2="527" class="edge-green" marker-end="url(#arrow-green)"/>
+  <text x="1028" y="532" class="sans legend">Proxied traffic</text>
+</svg>

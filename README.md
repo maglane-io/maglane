@@ -6,26 +6,19 @@
   <h3>Self-hosted proxy management for you and your team</h3>
 </div>
 
-<div align="center">
-  <img src="https://img.shields.io/github/license/maglane-io/maglane.svg" alt="license">
-  <img src="https://img.shields.io/github/issues/maglane-io/maglane.svg" alt="issues">
-  <a href="https://discord.gg/7FWAGXzhkC">
-    <img src="https://img.shields.io/badge/Discord-%235865F2.svg?&logo=discord&logoColor=white" alt="discord">
-  </a>
-  <br>
-  <a href="https://maglane.io">
-    <img src="https://img.shields.io/badge/Website-maglane.io-0f766e?style=flat-square&logoColor=white" alt="website">
-  </a>
-  <a href="https://maglane.io/docs/">
-    <img src="https://img.shields.io/badge/Docs-maglane.io%2Fdocs-1f2937?style=flat-square&logo=gitbook&logoColor=white" alt="docs">
-  </a>
-  <br>
-  <a href="https://hub.docker.com/r/maglane/backend">
-    <img src="https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fmaglane-io%2Fmaglane%2Fbadges%2Fdocker-pulls.json&style=flat-square&logo=docker" alt="docker pulls" title="Backend image pulls, including kuuchen/magpie-backend from before the rename">
-  </a>
-</div>
+<p align="center">
+  <a href="https://maglane.io"><img src="https://img.shields.io/badge/Website-maglane.io-348566?style=flat-square" alt="Website"></a>
+  <a href="https://maglane.io/docs/"><img src="https://img.shields.io/badge/Docs-maglane.io%2Fdocs-1f2937?style=flat-square&logo=gitbook&logoColor=white" alt="Docs"></a>
+  <a href="https://discord.gg/7FWAGXzhkC"><img src="https://img.shields.io/badge/Discord-Join-5865F2?style=flat-square&logo=discord&logoColor=white" alt="Discord"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/maglane-io/maglane.svg?style=flat-square" alt="License"></a>
+  <a href="https://hub.docker.com/r/maglane/backend"><img src="https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fmaglane-io%2Fmaglane%2Fbadges%2Fdocker-pulls.json&style=flat-square&logo=docker" alt="Docker pulls"></a>
+</p>
 
----
+<p align="center">
+  <img src="resources/screenshots/dashboard.png" alt="Maglane dashboard">
+</p>
+
+## Overview
 
 Maglane collects proxies, checks which ones work, and serves them through stable
 rotating endpoints. Keep a usable proxy pool for your applications without
@@ -34,33 +27,81 @@ manually sorting through stale lists and replacing dead proxies.
 Run it on your own infrastructure with Docker Compose, manage it in the web
 dashboard, and connect your applications through the API or a rotating proxy.
 
-## Features
+## What it does
 
-- Collects proxies automatically from web sources and supports imports of proxy lists and provider endpoints.
-- Can find new proxy sources through a self-hosted SearXNG instance, included as an optional Compose service.
-- Continuously checks HTTP, HTTPS, SOCKS4, and/or SOCKS5 proxies, with checker rules for different tags.
-- Provides rotating proxy endpoints that select healthy upstream proxies.
-- Tracks proxy health, latency, uptime, and reputation.
-- Supports tags, search, filters, and exports for provider hostnames, IPv4, and IPv6 proxies.
-- Supports shared workspaces with roles and invitations.
-- Sends workspace and pool-health alerts by email, Slack, Discord, or webhook.
+<table>
+<tr>
+<td width="50%" valign="top">
 
-<img src="resources/screenshots/dashboard.png" alt="Maglane dashboard">
+**Collection and import**
 
-<details>
-  <summary>More screenshots</summary>
-  <img src="resources/screenshots/proxyList.png" alt="Proxy list">
-  <img src="resources/screenshots/proxyDetails.png" alt="Proxy details">
-  <img src="resources/screenshots/workspace.png" alt="Workspace allowances">
-  <img src="resources/screenshots/alerts.png" alt="Alert destinations">
-</details>
+- Scrapes public proxy lists on a schedule over HTTP, or with Chromium for JavaScript pages
+- Imports proxy lists and provider endpoints for IPv4, IPv6, and hostnames with credentials
+- Optional bundled SearXNG integration discovers new scrape sources and prunes dead ones
+- Automatic per-source tagging, `robots.txt` checks, and website or IP blacklists
 
-## Install
+</td>
+<td width="50%" valign="top">
 
-Maglane requires either [Docker Desktop](https://www.docker.com/) or the Docker Engine with
-Docker Compose.
+**Checking and reputation**
 
-### One-command install
+- Continuously checks HTTP, HTTPS, SOCKS4, and SOCKS5 proxies against custom judges
+- Default and priority-ordered tag rules for protocols, transport, timeouts, and retries
+- Tracks health, latency, uptime, check history, and reputation (`good`, `neutral`, `poor`)
+- Automatically pauses or deletes routes after consecutive failed checks
+- Optional IP enrichment through GeoLite, AbuseIPDB, and IPGeolocation.io
+
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+
+**Rotating proxies**
+
+- Stable rotating endpoints that select healthy upstream proxies from your workspace pool
+- HTTP, HTTPS, SOCKS4, and SOCKS5 listeners over TCP, plus QUIC and HTTP/3 for HTTP/HTTPS
+- Filters eligible upstreams by protocol, reputation labels, and minimum or maximum uptime
+- Optional per-listener credentials and port allocation across multiple backend instances
+
+</td>
+<td width="50%" valign="top">
+
+**Workspaces and teams**
+
+- Multi-user workspaces with `owner`, `admin`, `operator`, and `viewer` roles
+- Account-bound invitations via the in-app inbox, with optional SMTP notifications
+- Isolated proxies, tags, checker settings, scrape sources, rotators, and alert rules per workspace
+- Active, paused, and archived route lifecycle states with workspace check and scrape allowances
+
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+
+**Alerts, API and dashboard**
+
+- Pool-health and workspace alerts on usable routes, checker success rate, or latency
+- Delivers opening and recovery alerts by email, Slack, Discord, or signed webhooks
+- REST (`/api`) and GraphQL (`/api/graphql`) APIs with workspace-scoped access
+- Search, filters, inline tagging, check history, and templated text exports in the web dashboard
+
+</td>
+<td width="50%" valign="top">
+
+**Self-hosting and operations**
+
+- Runs with Docker Compose on PostgreSQL and Redis, with optional Redis Sentinel support
+- Encrypts proxy credentials and alert destination secrets at rest in PostgreSQL
+- Explicit schema migrations (`--migrate-only`), production Compose overlay, and update helpers
+- Built-in `/healthz`, `/readyz`, and Prometheus `/metrics` endpoints
+
+</td>
+</tr>
+</table>
+
+## Quick start
+
+Maglane requires [Docker Desktop](https://www.docker.com/) or Docker Engine with Docker Compose.
 
 macOS/Linux:
 
@@ -75,112 +116,139 @@ irm https://maglane.io/install.ps1 | iex
 ```
 
 The installer asks for a proxy encryption key, creates a `maglane/` deployment
-directory, generates the remaining credentials, and starts the stack.
-
-### Clone and run
-
-```bash
-git clone https://github.com/maglane-io/maglane.git
-cd maglane
-cp .env.example .env
-```
-
-Edit `.env` and replace the example `PROXY_ENCRYPTION_KEY` and database password.
-Then migrate and start:
-
-```bash
-docker compose run --rm backend --migrate-only && docker compose up -d
-```
-
-To also run the optional SearXNG instance for source discovery, add
-`COMPOSE_PROFILES=searxng` to `.env` before starting. See the
-[SearXNG plugin guide](https://maglane.io/docs/user-guide/searxng).
+directory, generates the remaining credentials, runs database migrations, and
+starts the stack.
 
 Open [http://localhost:5050](http://localhost:5050) and register your first
 account. The first registered account becomes the administrator in the default
-local configuration.
+local configuration. Keep `PROXY_ENCRYPTION_KEY` unchanged across restarts and
+upgrades.
 
-Keep `PROXY_ENCRYPTION_KEY` unchanged across restarts and upgrades. Existing
-encrypted credentials depend on it. Redis queue credentials are plaintext by
-default, so keep Redis private. See the [installation guide](https://maglane.io/docs/getting-started/installation)
-for configuration and the [deployment guide](https://maglane.io/docs/operations/deployment)
-before exposing Maglane on a public server.
+For manual Compose setup, production hardening, or upgrades, see the
+[installation guide](https://maglane.io/docs/getting-started/installation/),
+[deployment guide](https://maglane.io/docs/operations/deployment/), and
+[upgrade guide](https://maglane.io/docs/getting-started/updating/).
 
-## Upgrade
+### Local demo
 
-Take a [coordinated backup](https://maglane.io/docs/operations/backup-and-recovery)
-of PostgreSQL, Redis, configuration, and keys before upgrading. Keep
-`PROXY_ENCRYPTION_KEY` unchanged and update the frontend and backend together.
-
-For an installer-created deployment, run the update command from the parent
-directory. It looks for `maglane/` first and then `magpie/`. To select a
-specific deployment, set `MAGLANE_INSTALL_DIR`.
+Run an isolated `maglane-demo` Compose project bound to `127.0.0.1` alongside a
+normal install (requires Docker Compose 2.24.4+). It starts the dashboard at
+`http://127.0.0.1:5150`, one authenticated rotating HTTP listener on
+`127.0.0.1:21000`, two local upstream proxies, and an internal echo target.
 
 macOS/Linux:
 
 ```bash
-curl -fsSL https://maglane.io/update.sh | bash
+curl -fsSL https://maglane.io/install.sh | bash -s -- --demo
 ```
 
 Windows PowerShell:
 
 ```powershell
-irm https://maglane.io/update.ps1 | iex
+& ([scriptblock]::Create((irm https://maglane.io/install.ps1))) -Demo
 ```
 
-For a cloned repository, run this from its root:
+See the [local demo guide](https://maglane.io/docs/getting-started/demo/) for
+walkthrough and cleanup commands.
 
-```bash
-./scripts/update-stack.sh
-```
+## Configuration
 
-Or in Windows Command Prompt:
+The installer writes `.env` inside `maglane/`; for a cloned repository, copy
+`.env.example` to `.env`. Common settings:
 
-```bat
-scripts\update-stack.bat
-```
+| Variable | Default | Description |
+| --- | --- | --- |
+| `PROXY_ENCRYPTION_KEY` | *(asked by the installer)* | Encrypts stored proxy credentials and alert secrets. Keep it unchanged and backed up: without it, stored credentials cannot be decrypted. |
+| `JWT_SECRET` | *(generated)* | Signs dashboard and API sessions. Multiple backend instances must share one key. |
+| `DB_USERNAME`, `DB_PASSWORD` | *(generated)* | Credentials for the bundled PostgreSQL. Replace the `.env.example` placeholder when setting up by hand. |
+| `MAGLANE_ENV` | `development` | `production` turns on strict secret checks. `docker-compose.production.yml` sets it together with other production defaults, such as closed registration. |
+| `CORS_ALLOWED_ORIGINS` | localhost on `:5050` and `:4200` | Browser origins allowed to call the API. Add your dashboard URL for LAN or domain access. |
+| `BACKEND_BIND_ADDRESS` | `127.0.0.1` | Host interface for the backend API on port `5656`. |
+| `TRUSTED_PROXY_CIDRS` | *(empty)* | Reverse proxies trusted for `X-Forwarded-For` and `X-Real-IP`. |
+| `REDIS_PASSWORD` | *(empty)* | Password for the bundled Redis. |
+| `PROXY_QUEUE_ENCRYPT_CREDENTIALS` | `false` | Also encrypts credentials in Redis queue payloads. Off by default: Redis is treated as trusted runtime infrastructure, and encryption adds work to every check. |
+| `SMTP_HOST`, `MAIL_FROM_ADDRESS`, `PUBLIC_APP_URL` | *(empty)* | Turn on email for password resets, invitations, and email alerts (`SMTP_PORT` defaults to `587`). |
+| `COMPOSE_PROFILES` | *(empty)* | `searxng` starts the optional SearXNG service for source discovery. |
+| `LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error`, or `fatal`. |
 
-The helpers pull updated images, stop the backend, run database migrations, and
-restart after the migration succeeds. An existing `magpie/` deployment keeps
-its directory, Compose project, and volumes. The updater writes the old
-database defaults to `.env` where the corresponding keys are absent. It also
-keeps the previous master name for Redis Sentinel if you relied on its old
-default. If you pinned a previous image in `.env`, the updater prints how to
-switch to the Maglane image.
+See the [environment variable reference](https://maglane.io/docs/reference/environment-variables/)
+for the full list, including database pooling, retention, timeouts, and worker limits.
 
-Stop any additional backend replicas before running the helper and upgrade all
-backend instances together. The new backend migrates its Redis key prefix on
-startup.
+## Architecture
 
-See the [upgrade guide](https://maglane.io/docs/getting-started/updating) for
-image versions, production deployments, migration notes, and rollback.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="resources/architecture/architecture-dark.svg">
+  <img src="resources/architecture/architecture-light.svg" alt="Maglane architecture: your browser connects over HTTP to the Angular dashboard on port 5050, which proxies /api to the single Go Maglane core process inside Docker Compose, backed by PostgreSQL, Redis, and optional SearXNG. Client applications connect on ports 20000 to 20100 and traffic is rotated and checked through upstream proxies.">
+</picture>
 
-## Documentation
+The frontend container serves the Angular dashboard and proxies `/api` to a
+single Go backend process that runs the REST/GraphQL API, scraper, continuous
+checker, and rotating listeners. PostgreSQL is the encrypted system of record
+for routes, workspaces, and check history; Redis handles the check queue and
+statistics stream.
 
-Start with [your first proxy](https://maglane.io/docs/learn/first-proxy), then
-use the guides for [rotating proxies](https://maglane.io/docs/user-guide/rotating-proxies),
-[checker settings and tag rules](https://maglane.io/docs/user-guide/checker-and-judges),
-and [alerts](https://maglane.io/docs/user-guide/alerts). The
-[full documentation](https://maglane.io/docs/) also covers the API,
-configuration, security, and troubleshooting.
-
-## Repository map
+This repository holds Docker Compose, the installers, the local demo, and
+release validation. The Go implementation and design decisions live in
+[maglane-backend](https://github.com/maglane-io/maglane-backend)
+([architecture walkthrough](https://github.com/maglane-io/maglane-backend/blob/main/docs/architecture.md),
+[ADRs](https://github.com/maglane-io/maglane-backend/tree/main/docs/adr)),
+alongside the [system architecture reference](https://maglane.io/docs/reference/architecture/).
 
 | Repository | Content |
 | --- | --- |
-| [maglane](https://github.com/maglane-io/maglane) | Docker Compose, installation, updates, and release validation |
-| [maglane-backend](https://github.com/maglane-io/maglane-backend) | Go API, checker, scraper, background jobs, and rotating proxy listeners |
-| [maglane-frontend](https://github.com/maglane-io/maglane-frontend) | Angular web application |
-| [maglane-docs](https://github.com/maglane-io/maglane-docs) | User guides, API reference, and operations documentation |
-| [maglane-website](https://github.com/maglane-io/maglane-website) | Public website at maglane.io |
+| [maglane](https://github.com/maglane-io/maglane) | Docker Compose, installers, local demo, updates, and release validation |
+| [maglane-backend](https://github.com/maglane-io/maglane-backend) | Go API, checker, scraper, background jobs, and rotating proxy listeners ([architecture](https://github.com/maglane-io/maglane-backend/blob/main/docs/architecture.md), [ADRs](https://github.com/maglane-io/maglane-backend/tree/main/docs/adr)) |
+| [maglane-frontend](https://github.com/maglane-io/maglane-frontend) | Angular web dashboard |
+| [maglane-docs](https://github.com/maglane-io/maglane-docs) | User guides, crawler recipes, API reference, and operations docs |
+| [maglane-website](https://github.com/maglane-io/maglane-website) | Public website and [blog](https://maglane.io/blog/) at maglane.io |
 
-## Community and contributing
+## Screenshots
 
-Join [Discord](https://discord.gg/7FWAGXzhkC) for discussion or
-[open an issue](https://github.com/maglane-io/maglane/issues) to report a bug.
+<table>
+<tr>
+<td width="50%" align="center">
+  <img src="resources/screenshots/proxyList.png" alt="Proxy list"><br>
+  <sub>Proxy list</sub>
+</td>
+<td width="50%" align="center">
+  <img src="resources/screenshots/proxyDetails.png" alt="Proxy details"><br>
+  <sub>Proxy details</sub>
+</td>
+</tr>
+<tr>
+<td width="50%" align="center">
+  <img src="resources/screenshots/workspace.png" alt="Workspace allowances"><br>
+  <sub>Workspace allowances</sub>
+</td>
+<td width="50%" align="center">
+  <img src="resources/screenshots/alerts.png" alt="Alert destinations"><br>
+  <sub>Alert destinations</sub>
+</td>
+</tr>
+</table>
 
-See the [contributing guide](https://maglane.io/docs/contributing/contributing)
-for local development and validation.
+## Documentation and blog
+
+- [Try the local demo](https://maglane.io/docs/getting-started/demo/) to test rotation and failover with two local upstreams.
+- Follow [your first proxy](https://maglane.io/docs/learn/first-proxy/) and the [Scrapy recipe](https://maglane.io/docs/integrations/scrapy/) to wire up a crawler.
+- Configure [rotating proxies](https://maglane.io/docs/user-guide/rotating-proxies/), [checker settings and tag rules](https://maglane.io/docs/user-guide/checker-and-judges/), [SearXNG discovery](https://maglane.io/docs/user-guide/searxng/), and [alerts](https://maglane.io/docs/user-guide/alerts/).
+- Browse the [full documentation](https://maglane.io/docs/) for the REST/GraphQL API, configuration, security, and upgrades.
+- Read the [Maglane blog](https://maglane.io/blog/) for migration guides (Scrapoxy, mubeng).
+
+## Need help setting up?
+
+Get 15 minutes of setup help by opening a
+[setup-help discussion](https://github.com/maglane-io/maglane/discussions/new?category=setup-help)
+and sharing what you want to route.
+
+For quick questions, join [Discord](https://discord.gg/7FWAGXzhkC). To report a
+bug, [open an issue](https://github.com/maglane-io/maglane/issues).
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) and the
+[contributing guide](https://maglane.io/docs/contributing/) for repository
+ownership, local development, and validation checks.
 
 ## License
 
