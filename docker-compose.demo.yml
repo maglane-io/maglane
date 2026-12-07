@@ -348,38 +348,70 @@ configs:
           raise SeedError("sign-up failed with HTTP " + str(status) + ": " + str(payload))
 
 
-      def configure_checks(token):
-          settings = {
-              "checker_settings": {
-                  "defaults": {"protocols": ["http"], "transport": "tcp", "timeout": 5000, "retries": 0},
-                  "rules": [],
-              },
-              "judges": [{"url": TARGET, "regex": "default"}],
-          }
-          # Sign-up adds the default public judges in the background. Save until
-          # only the demo target remains, so checks never leave the demo.
+      DEMO_JUDGES = [{"url": TARGET, "regex": "default"}]
+      CHECK_SETTINGS = {
+          "checker_settings": {
+              "defaults": {"protocols": ["http"], "transport": "tcp", "timeout": 5000, "retries": 0},
+              "rules": [],
+          },
+          "judges": DEMO_JUDGES,
+      }
+
+
+      def judges_are_demo_only(token):
+          current = expect(call("GET", "/workspace/settings", token), (200,), "Reading checker settings")
+          judges = [{"url": judge.get("url"), "regex": judge.get("regex")} for judge in (current.get("judges") or [])]
+          return judges == DEMO_JUDGES
+
+
+      def save_checks(token):
+          """Saves the checker settings until the demo target is the only judge."""
           for _ in range(10):
-              expect(call("POST", "/workspace/settings", token, body=settings), (200,), "Saving checker settings")
+              expect(call("POST", "/workspace/settings", token, body=CHECK_SETTINGS), (200,), "Saving checker settings")
               time.sleep(1)
-              current = expect(call("GET", "/workspace/settings", token), (200,), "Reading checker settings")
-              urls = [judge.get("url") for judge in (current.get("judges") or [])]
-              if urls == [TARGET]:
-                  log("HTTP checks use the demo target as judge")
-                  break
+              if judges_are_demo_only(token):
+                  return
               time.sleep(2)
-          else:
-              raise SeedError("could not restrict the judges to " + TARGET)
+          raise SeedError("could not restrict the judges to " + TARGET)
+
+
+      def restore_demo_judges(token):
+          """Puts the demo judge back if other judges appeared and reports whether it had to.
+
+          Older backends add the public default judges in the background after
+          sign-up, which can happen after the first save.
+          """
+          if judges_are_demo_only(token):
+              return False
+          log("Other judges appeared; restricting the judges to the demo target again")
+          save_checks(token)
+          return True
+
+
+      def configure_checks(token):
+          # Checks must never leave the demo.
+          save_checks(token)
+          log("HTTP checks use the demo target as judge")
           status, payload = call("PUT", "/workspace/cadence", token,
                                  body={"check_interval_seconds": 60, "scrape_interval_seconds": 0})
           if status != 200:
               log("Keeping the default check interval (HTTP " + str(status) + ": " + str(payload) + ")")
 
 
-      def import_upstreams(token):
+      def upstream_ids(token):
           page = expect(call("GET", "/getProxyPage/1?pageSize=50&includeHealth=false&includeReputation=false", token),
                         (200,), "Listing proxies")
-          known = {str(proxy.get("ip")) + ":" + str(proxy.get("port")) for proxy in (page.get("proxies") or [])}
-          missing = [upstream for upstream in UPSTREAMS if upstream not in known]
+          ids = {}
+          for proxy in page.get("proxies") or []:
+              address = str(proxy.get("ip")) + ":" + str(proxy.get("port"))
+              if address in UPSTREAMS:
+                  ids[address] = proxy.get("id")
+          return ids
+
+
+      def import_upstreams(token):
+          ids = upstream_ids(token)
+          missing = [upstream for upstream in UPSTREAMS if upstream not in ids]
           if missing:
               boundary = uuid.uuid4().hex
               body = ("--" + boundary + "\r\n"
@@ -389,9 +421,21 @@ configs:
                                    content_type="multipart/form-data; boundary=" + boundary),
                               (200,), "Importing the demo upstreams")
               log("Imported " + str(result.get("proxyCount", result)) + " upstream(s): " + ", ".join(missing))
+              ids = upstream_ids(token)
+              missing = [upstream for upstream in UPSTREAMS if upstream not in ids]
+              if missing:
+                  raise SeedError("the imported upstreams are missing from the proxy list: " + ", ".join(missing))
           else:
               log("Both demo upstreams are already imported")
-          expect(call("POST", "/global/proxies/requeue", token), (200,), "Starting checks")
+          return [ids[upstream] for upstream in UPSTREAMS]
+
+
+      def check_upstreams_now(token, ids):
+          # Queue only the demo upstreams. Requeueing everything spreads the checks
+          # over several minutes.
+          for proxy_id in ids:
+              expect(call("POST", "/global/proxies/" + str(proxy_id) + "/requeue", token), (200,),
+                     "Queueing a check of proxy " + str(proxy_id))
 
 
       def ensure_listener(token, state):
@@ -424,19 +468,31 @@ configs:
           return listener
 
 
-      def wait_for_healthy_upstreams(token, listener_id, timeout=300):
+      def listener_is_healthy(token, listener_id):
+          listing = expect(call("GET", "/rotatingProxies", token), (200,), "Listing rotating listeners")
+          for listener in listing.get("rotating_proxies") or []:
+              if listener.get("id") == listener_id:
+                  return listener.get("alive_proxy_count", 0) >= len(UPSTREAMS)
+          return False
+
+
+      def wait_for_healthy_upstreams(token, listener_id, ids, timeout=300):
           log("Waiting until both upstreams pass their check...")
           deadline = time.monotonic() + timeout
-          next_requeue = time.monotonic() + 30
+          next_check = time.monotonic() + 30
           while time.monotonic() < deadline:
-              listing = expect(call("GET", "/rotatingProxies", token), (200,), "Listing rotating listeners")
-              for listener in listing.get("rotating_proxies") or []:
-                  if listener.get("id") == listener_id and listener.get("alive_proxy_count", 0) >= len(UPSTREAMS):
-                      log("Both upstreams are healthy")
-                      return
-              if time.monotonic() >= next_requeue:
-                  call("POST", "/global/proxies/requeue", token)
-                  next_requeue = time.monotonic() + 30
+              healthy = listener_is_healthy(token, listener_id)
+              retry = time.monotonic() >= next_check
+              # A pass against other judges does not count; check again once the
+              # demo judge is back.
+              if (healthy or retry) and restore_demo_judges(token):
+                  healthy, retry = False, True
+              if healthy:
+                  log("Both upstreams are healthy")
+                  return
+              if retry:
+                  check_upstreams_now(token, ids)
+                  next_check = time.monotonic() + 30
               time.sleep(2)
           raise SeedError("the upstreams did not pass their checks within " + str(timeout) + " seconds")
 
@@ -473,9 +529,10 @@ configs:
           state = load_state()
           token = sign_in(state)
           configure_checks(token)
-          import_upstreams(token)
+          ids = import_upstreams(token)
+          check_upstreams_now(token, ids)
           listener = ensure_listener(token, state)
-          wait_for_healthy_upstreams(token, listener["id"])
+          wait_for_healthy_upstreams(token, listener["id"], ids)
           served = verify_listener(state)
           proxy_url = "http://" + state["listener_username"] + ":" + state["listener_password"] + "@127.0.0.1:" + LISTENER_PORT
           print("\n".join([
