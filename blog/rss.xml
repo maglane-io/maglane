@@ -3,7 +3,7 @@
   <channel>
     <title>Maglane Blog</title>
     <link>https://maglane.io/blog/</link>
-    <description>Migration guides and operational notes for running self-hosted rotating proxy pools with Maglane.</description>
+    <description>Migration guides from Scrapoxy and mubeng, plus notes on running self-hosted rotating HTTP and SOCKS5 proxy pools with Maglane, the open-source proxy manager.</description>
     <language>en-us</language>
     <lastBuildDate>Sun, 06 Dec 2026 00:00:00 GMT</lastBuildDate>
     <atom:link href="https://maglane.io/blog/rss.xml" rel="self" type="application/rss+xml" />
