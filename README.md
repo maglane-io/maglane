@@ -58,7 +58,7 @@ dashboard, and connect your applications through the API or a rotating proxy.
 
 **Rotating proxies**
 
-- Stable rotating endpoints that select healthy upstream proxies from your workspace pool
+- Stable rotating endpoints with upstream filters for location, ISP, tags, proxy type, anonymity, credentials, ports, latency, check age, uptime, and reputation
 - HTTP, HTTPS, SOCKS4, and SOCKS5 listeners over TCP, plus QUIC and HTTP/3 for HTTP/HTTPS
 - Filters eligible upstreams by protocol, reputation labels, and minimum or maximum uptime
 - Optional per-listener credentials and port allocation across multiple backend instances
