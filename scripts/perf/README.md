@@ -9,7 +9,7 @@ This folder provides a runnable validation harness for million-scale readiness:
 
 ## Backend toolchain and dependency checks
 
-Backend source builds use Go `1.27.4`. Before releasing a toolchain or
+Backend source builds use Go `1.27.5`. Before releasing a toolchain or
 dependency upgrade, run these checks from the sibling `maglane-backend`
 repository:
 
