@@ -3,7 +3,7 @@
     <source media="(prefers-color-scheme: dark)" srcset="resources/logo/maglane-logo-on-dark.svg">
     <img src="resources/logo/maglane-logo-on-light.svg" alt="Maglane logo" width="120">
   </picture>
-  <h3>Self-hosted proxy management for you and your team</h3>
+  <h3>Self-hosted proxy scraper, checker and rotator for you and your team</h3>
 </div>
 
 <p align="center">
@@ -20,9 +20,10 @@
 
 ## Overview
 
-Maglane collects proxies, checks which ones work, and serves them through stable
-rotating endpoints. Keep a usable proxy pool for your applications without
-manually sorting through stale lists and replacing dead proxies.
+Maglane scrapes public proxy lists on a schedule, imports your own proxies, keeps
+checking which ones work, and serves them through stable rotating endpoints. You
+get a usable proxy pool without running a separate proxy scraper and proxy
+checker, sorting through stale lists, or replacing dead proxies by hand.
 
 Run it on your own infrastructure with Docker Compose, manage it in the web
 dashboard, and connect your applications through the API or a rotating proxy.
