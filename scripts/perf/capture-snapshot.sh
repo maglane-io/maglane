@@ -74,12 +74,12 @@ psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -At -F "|" <<'"'"'SQL'"'"'
 SELECT
   (SELECT COUNT(*) FROM proxies),
   (SELECT COUNT(*) FROM proxy_statistics),
-  (SELECT COUNT(*) FROM proxy_statistics WHERE response_body IS NOT NULL AND response_body <> '"'"''"'"'),
+  (SELECT COUNT(*) FROM proxy_statistics WHERE response_body_id IS NOT NULL),
   (WITH RECURSIVE relations(oid) AS (
     SELECT '"'"'proxy_statistics'"'"'::regclass::oid
     UNION ALL
     SELECT child.inhrelid FROM pg_inherits child JOIN relations parent ON child.inhparent = parent.oid
-  ) SELECT COALESCE(SUM(pg_total_relation_size(oid)), 0) FROM relations),
+  ) SELECT COALESCE(SUM(pg_total_relation_size(oid)), 0) + pg_total_relation_size('"'"'proxy_response_bodies'"'"') FROM relations),
   (SELECT pg_database_size(current_database()));
 SQL
 ')"
