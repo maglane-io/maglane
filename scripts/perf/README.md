@@ -312,8 +312,11 @@ MAGLANE_ENV_FILE=~/maglane/.env \
     - legacy `scrapesite_queue` plus supported scrape queue shards `0` through `63`
     - `proxies` row count
     - `proxy_statistics` row count
-    - `proxy_statistics.response_body` non-empty row count
-    - table/database byte sizes, including every statistics partition and its indexes
+    - `proxy_statistics` rows with a stored response (`response_body_id`)
+    - table/database byte sizes; `proxy_statistics_total_bytes` includes every
+      statistics partition, its indexes, and the shared `proxy_response_bodies` table
+  - requires a backend with compact statistics storage; earlier versions have no
+    `response_body_id` column and the snapshot fails
 - `assert-snapshot-delta.sh <start> <end>`
   - checks growth deltas against configured budgets
 - `check-drop-budget.sh`

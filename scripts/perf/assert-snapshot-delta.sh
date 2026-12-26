@@ -80,7 +80,7 @@ if [ "${proxy_statistics_delta}" -gt "${max_proxy_statistics_delta}" ]; then
 fi
 
 if [ "${response_rows_delta}" -gt "${max_response_rows_delta}" ]; then
-  echo "FAIL: response_body rows grew by ${response_rows_delta}, budget is ${max_response_rows_delta}" >&2
+  echo "FAIL: rows with a stored response grew by ${response_rows_delta}, budget is ${max_response_rows_delta}" >&2
   fail=1
 fi
 
