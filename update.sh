@@ -137,6 +137,19 @@ dotenv_has_key() {
   [ -f .env ] && grep -Eq "^(${bom})?[[:space:]]*(export[[:space:]]+)?$1[[:space:]]*([:=]|#|$)" .env
 }
 
+append_dotenv() {
+  (
+    umask 077
+    {
+      if [ -s .env ] && [ -n "$(tail -c 1 .env)" ]; then
+        printf '\n'
+      fi
+      printf '%s\n' "$@"
+    } >> .env
+  )
+}
+
+# BEGIN shared with install.sh and update.sh. Keep both copies identical.
 dotenv_value() {
   [ -f .env ] || return 0
   awk -v key="$1" '
@@ -158,6 +171,181 @@ dotenv_value() {
     END { print value }
   ' .env
 }
+
+container_env() {
+  printf '%s\n' "${backend_environment}" | awk -v key="$1=" '
+    index($0, key) == 1 { value = substr($0, length(key) + 1) }
+    END { print value }
+  '
+}
+
+compose_container() {
+  "${docker_cmd[@]}" ps -q --filter "label=com.docker.compose.project=$1" \
+    --filter "label=com.docker.compose.service=$2" --filter label=com.docker.compose.oneoff=False 2>/dev/null |
+    awk 'NR == 1' || true
+}
+
+# IDs are free text. Only accept what a quoted .env value holds literally.
+instance_id_is_safe() {
+  local LC_ALL=C pattern='^[A-Za-z0-9._:/@+-]([A-Za-z0-9 ._:/@+-]*[A-Za-z0-9._:/@+-])?$'
+  [ "${#1}" -le 191 ] && [[ "$1" =~ ${pattern} ]]
+}
+
+warn_instance_id() {
+  # An ID file works without .env unless its ID is known to be the wrong one.
+  [ -z "${configured_instance_id}" ] || return 0
+  {
+    echo "Warning: no instance ID was saved to .env: $1."
+    if [ -n "${owner_ids}" ]; then
+      echo "  IDs that own rotating proxies:"
+      printf '%s\n' "${owner_ids}" | sed 's/^/    /'
+    fi
+    if [ -n "${live_ids}" ]; then
+      echo "  IDs of running backends:"
+      printf '%s\n' "${live_ids}" | sed 's/^/    /'
+    fi
+    echo "  A backend opens only the rotating proxies its own ID owns. If they stay closed, set"
+    echo "  MAGLANE_INSTANCE_ID=<ID> in .env to the ID that owns them and run: docker compose up -d backend"
+    if [ -z "${owner_ids}" ]; then
+      echo "  To list those IDs, run:"
+      echo "    docker compose exec postgres sh -c 'psql -U \"\$POSTGRES_USER\" -d \"\$POSTGRES_DB\" -c \"SELECT DISTINCT instance_id FROM rotating_proxies\"'"
+    fi
+  } >&2
+}
+
+# Finds the instance ID an existing backend must keep once its container is
+# replaced. $1 is the backend container and $2 its Compose project; $3 and $4
+# are an exported ID and ID file. An ID that is already configured goes to
+# configured_instance_id, a detected one to detected_instance_id. Problems only
+# print a warning. An ID file does not count as configured when it left all
+# rotating proxies without a running backend: a Compose file refreshed without
+# this script makes the backend create a new ID.
+find_instance_id() {
+  local backend="$1" project="$2" value path pattern postgres redis probe lua status chosen others
+  local backend_environment="" owner_ids="" live_ids=""
+  configured_instance_id=""
+  detected_instance_id=""
+  detected_instance_reason=""
+
+  if [ -n "${backend}" ]; then
+    backend_environment="$("${docker_cmd[@]}" inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "${backend}" 2>/dev/null || true)"
+  fi
+  for value in "$3" "$(dotenv_value MAGLANE_INSTANCE_ID)" "$(dotenv_value MAGPIE_INSTANCE_ID)" \
+               "$(container_env MAGLANE_INSTANCE_ID)" "$(container_env MAGPIE_INSTANCE_ID)"; do
+    if [ -n "${value//[[:space:]]/}" ]; then
+      configured_instance_id="${value}"
+      return 0
+    fi
+  done
+  if [ -z "${backend}" ]; then
+    warn_instance_id "no backend container exists to check"
+    return 0
+  fi
+  # The backend image has no shell; docker cp also reads stopped containers.
+  for path in "$4" "$(dotenv_value MAGLANE_INSTANCE_ID_FILE)" "$(dotenv_value MAGPIE_INSTANCE_ID_FILE)" \
+              "$(container_env MAGLANE_INSTANCE_ID_FILE)" "$(container_env MAGPIE_INSTANCE_ID_FILE)"; do
+    [ -n "${path//[[:space:]]/}" ] || continue
+    value="$("${docker_cmd[@]}" cp -L "${backend}:${path}" - 2>/dev/null | tar -xOf - 2>/dev/null | tr -d '\r\n' || true)"
+    if [ -n "${value//[[:space:]]/}" ]; then
+      configured_instance_id="${value}"
+      break
+    fi
+  done
+
+  if [ "$(container_env DB_HOST)" != postgres ]; then
+    warn_instance_id "the backend does not use this project's PostgreSQL container"
+    return 0
+  fi
+  postgres="$(compose_container "${project}" postgres)"
+  if [ -z "${postgres}" ]; then
+    warn_instance_id "the PostgreSQL container is not running"
+    return 0
+  fi
+  if ! owner_ids="$("${docker_cmd[@]}" exec -e PGCONNECT_TIMEOUT=10 -e "PGOPTIONS=-c statement_timeout=15000" "${postgres}" \
+      psql -X -q -A -t -v ON_ERROR_STOP=1 -U "$(container_env DB_USERNAME)" -d "$(container_env DB_NAME)" -c \
+      "SELECT DISTINCT regexp_replace(instance_id, '[[:cntrl:]]', '?', 'g') FROM rotating_proxies WHERE btrim(COALESCE(instance_id, '')) <> ''" \
+      2>/dev/null)"; then
+    owner_ids=""
+    warn_instance_id "the rotating proxies in PostgreSQL could not be read"
+    return 0
+  fi
+  owner_ids="$(printf '%s' "${owner_ids}" | LC_ALL=C sort -u)"
+  if [ -z "${owner_ids}" ] ||
+     { [ -n "${configured_instance_id}" ] && printf '%s\n' "${owner_ids}" | grep -Fxq -e "${configured_instance_id}"; }; then
+    return 0
+  fi
+
+  # Each running backend keeps a heartbeat in Redis. v2.1.0 and older use the
+  # magpie: prefix.
+  value="$(container_env REDIS_URL)"
+  [ -n "${value}" ] || value="$(container_env redisUrl)"
+  pattern='^redis://([^/]*@)?redis(:6379)?(/0?)?$'
+  if [[ ! "${value}" =~ ${pattern} ]] ||
+     ! printf '%s\n' "$(container_env REDIS_MODE)" | grep -Eiq '^[[:space:]]*(single)?[[:space:]]*$'; then
+    warn_instance_id "the backend does not use this project's Redis container"
+    return 0
+  fi
+  redis="$(compose_container "${project}" redis)"
+  if [ -z "${redis}" ]; then
+    warn_instance_id "the Redis container is not running"
+    return 0
+  fi
+  # No double quotes in here: Windows PowerShell drops them, and install.ps1
+  # and update.ps1 run the same commands.
+  probe='case $REDIS_PASSWORD in ?*) REDISCLI_AUTH=$REDIS_PASSWORD; export REDISCLI_AUTH;; esac; set -f; IFS=; exec redis-cli -e --raw EVAL $1 0'
+  lua='local now=redis.call([[TIME]])[1]*1000 local ids={[[ok]]} for _,prefix in ipairs({[[maglane]],[[magpie]]}) do for _,id in ipairs(redis.call([[ZRANGEBYSCORE]],prefix..[[:instances:active]],[[(]]..now,[[+inf]])) do ids[#ids+1]=string.gsub(id,[[%c]],[[?]]) end end return ids'
+  live_ids="$("${docker_cmd[@]}" exec "${redis}" sh -c "${probe}" sh "${lua}" 2>/dev/null || true)"
+  if [ "$(printf '%s\n' "${live_ids}" | awk 'NR == 1')" != ok ]; then
+    live_ids=""
+    warn_instance_id "the running backends in Redis could not be read"
+    return 0
+  fi
+  live_ids="$(printf '%s\n' "${live_ids}" | awk 'NR > 1 && NF' | LC_ALL=C sort -u)"
+  if [ -n "${configured_instance_id}" ]; then
+    if printf '%s\n' "${live_ids}" | grep -Fxq -e "${owner_ids}"; then
+      return 0
+    fi
+    configured_instance_id=""
+  fi
+
+  status="$("${docker_cmd[@]}" inspect --format '{{.State.Status}}' "${backend}" 2>/dev/null || true)"
+  if [ -n "${live_ids}" ] && [ "${status}" != running ]; then
+    warn_instance_id "this backend is not running, but another one is"
+    return 0
+  fi
+  case "${live_ids}" in
+    *$'\n'*)
+      warn_instance_id "several backends are running"
+      return 0
+      ;;
+  esac
+  if [ -n "${live_ids}" ] && printf '%s\n' "${owner_ids}" | grep -Fxq -e "${live_ids}"; then
+    chosen="${live_ids}"
+    detected_instance_reason="the running backend uses it for its rotating proxies"
+  else
+    case "${owner_ids}" in
+      *$'\n'*)
+        warn_instance_id "several IDs own rotating proxies and none belongs to the running backend"
+        return 0
+        ;;
+    esac
+    chosen="${owner_ids}"
+    detected_instance_reason="it is the only ID that owns rotating proxies"
+  fi
+  if ! instance_id_is_safe "${chosen}"; then
+    warn_instance_id "the ID to keep has characters that are not safe to write to .env"
+    return 0
+  fi
+  detected_instance_id="${chosen}"
+  others="$(printf '%s\n' "${owner_ids}" | grep -Fxv -e "${chosen}" || true)"
+  if [ -n "${others}" ]; then
+    {
+      echo "Warning: these other instance IDs also own rotating proxies. Those stay closed unless another backend uses the ID:"
+      printf '%s\n' "${others}" | sed 's/^/    /'
+    } >&2
+  fi
+}
+# END shared with install.sh and update.sh.
 
 required_secrets=("PROXY_ENCRYPTION_KEY")
 
@@ -200,6 +388,7 @@ backend_ids="$("${docker_cmd[@]}" ps -a -q --filter label=com.docker.compose.ser
 selected_files=""
 selected_project=""
 selected_directory=""
+selected_backend=""
 for backend_id in ${backend_ids}; do
   metadata="$("${docker_cmd[@]}" inspect --format '{{index .Config.Labels "com.docker.compose.project.config_files"}}{{println}}{{index .Config.Labels "com.docker.compose.project"}}{{println}}{{index .Config.Labels "com.docker.compose.project.working_dir"}}{{println}}{{index .Config.Labels "com.docker.compose.oneoff"}}{{println}}{{.Name}}' "${backend_id}")"
   {
@@ -238,6 +427,7 @@ for backend_id in ${backend_ids}; do
   selected_files="${files}"
   selected_project="${project}"
   selected_directory="${directory}"
+  selected_backend="${backend_id}"
   if [ "${container_name}" = "/magpie_backend" ]; then
     legacy_defaults=true
   fi
@@ -269,16 +459,22 @@ if [ "${legacy_defaults}" = true ]; then
     pins+=(REDIS_MASTER_NAME=magpie-master)
   fi
   if [ -n "${pins[*]:-}" ]; then
-    (
-      umask 077
-      {
-        if [ -s .env ] && [ -n "$(tail -c 1 .env)" ]; then
-          printf '\n'
-        fi
-        printf '%s\n' "${pins[@]}"
-      } >> .env
-    )
+    append_dotenv "${pins[@]}"
     printf 'Added %s to .env to preserve the existing deployment.\n' "${pins[@]}"
+  fi
+fi
+
+# Do this before refreshing the Compose file and replacing the backend: the new
+# file gives a backend without a configured ID a new one from its data volume.
+find_instance_id "${selected_backend}" "${selected_project}" \
+  "${MAGLANE_INSTANCE_ID:-${MAGPIE_INSTANCE_ID:-}}" "${MAGLANE_INSTANCE_ID_FILE:-${MAGPIE_INSTANCE_ID_FILE:-}}"
+if [ -n "${detected_instance_id}" ]; then
+  if append_dotenv "MAGLANE_INSTANCE_ID=\"${detected_instance_id}\""; then
+    # An exported empty value would hide the one in .env.
+    unset MAGLANE_INSTANCE_ID
+    echo "Added MAGLANE_INSTANCE_ID=${detected_instance_id} to .env: ${detected_instance_reason}."
+  else
+    echo "Warning: could not write to .env. Add MAGLANE_INSTANCE_ID=${detected_instance_id} there to keep rotating proxies working." >&2
   fi
 fi
 
