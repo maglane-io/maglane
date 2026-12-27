@@ -164,6 +164,7 @@ The installer writes `.env` inside `maglane/`; for a cloned repository, copy
 | `DB_USERNAME`, `DB_PASSWORD` | *(generated)* | Credentials for the bundled PostgreSQL. Replace the `.env.example` placeholder when setting up by hand. |
 | `MAGLANE_ENV` | `development` | `production` turns on strict secret checks. `docker-compose.production.yml` sets it together with other production defaults, such as closed registration. |
 | `CORS_ALLOWED_ORIGINS` | localhost on `:5050` and `:4200` | Browser origins allowed to call the API. Add your dashboard URL for LAN or domain access. |
+| `MAGLANE_INSTANCE_ID` | *(generated once)* | Identifies this backend as the owner of its rotating proxies. Changing it closes their listeners. Give each backend instance its own ID. |
 | `BACKEND_BIND_ADDRESS` | `127.0.0.1` | Host interface for the backend API on port `5656`. |
 | `TRUSTED_PROXY_CIDRS` | *(empty)* | Reverse proxies trusted for `X-Forwarded-For` and `X-Real-IP`. |
 | `REDIS_PASSWORD` | *(empty)* | Password for the bundled Redis. |

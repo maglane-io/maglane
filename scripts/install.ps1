@@ -192,10 +192,11 @@ function Update-DemoEnvFile([string]$envFile) {
 # Runs a demo Compose command. It always names the demo project, both Compose
 # files and the demo .env, and hides inherited COMPOSE_* variables while it
 # runs (they are restored afterwards), so an exported COMPOSE_PROJECT_NAME or
-# COMPOSE_FILE can never point it at another installation. Paths are relative
+# COMPOSE_FILE can never point it at another installation. An exported instance
+# ID belongs to another backend, so it is hidden too. Paths are relative
 # to the demo folder, which must be the current location.
 function Invoke-DemoCompose([string[]]$Arguments, [string]$What) {
-  $saved = @(Get-ChildItem -Path Env: | Where-Object { $_.Name -like "COMPOSE_*" })
+  $saved = @(Get-ChildItem -Path Env: | Where-Object { $_.Name -match '^(COMPOSE_|(MAGLANE|MAGPIE)_INSTANCE_ID)' })
   foreach ($variable in $saved) { Remove-Item -LiteralPath "Env:$($variable.Name)" }
   try {
     $demoArgs = @("--env-file", ".env", "-p", $demoProject, "-f", "docker-compose.yml", "-f", "docker-compose.demo.yml")
@@ -292,11 +293,229 @@ if ($demoMode) {
   return
 }
 
+# BEGIN shared with install.ps1 and update.ps1. Keep both copies identical.
+function Get-DotenvValue([string]$key) {
+  $settings = [regex]::Matches($envContent, "(?m)^[ \t]*(?:export[ \t]+)?$key[ \t]*(?:[:=][ \t]*(?<value>[^\r\n]*))?(?=#|\r?$)")
+  if ($settings.Count -eq 0) { return "" }
+  $value = $settings[$settings.Count - 1].Groups["value"].Value
+  if ($value -match '^"(?<quoted>[^"]*)"|^''(?<quoted>[^'']*)''') {
+    return $Matches["quoted"]
+  }
+  return ($value -replace '[ \t]+#.*$', '').TrimEnd()
+}
+
+# Runs a read-only docker command without showing its errors.
+function Get-DockerOutput([string[]]$Arguments) {
+  $oldPreference = $ErrorActionPreference
+  $ErrorActionPreference = "Continue"
+  try {
+    $lines = @(& docker @Arguments 2>$null | ForEach-Object { "$_" })
+    return @{ Ok = ($LASTEXITCODE -eq 0); Lines = $lines }
+  } catch {
+    return @{ Ok = $false; Lines = @() }
+  } finally {
+    $ErrorActionPreference = $oldPreference
+  }
+}
+
+function Get-ContainerEnv([string[]]$Environment, [string]$Name) {
+  $line = @($Environment | Where-Object { $_ -and $_.StartsWith("$Name=", [StringComparison]::Ordinal) } | Select-Object -Last 1)
+  if ($line.Count -eq 0) { return "" }
+  return $line[0].Substring($Name.Length + 1)
+}
+
+function Get-ComposeContainer([string]$Project, [string]$Service) {
+  $found = Get-DockerOutput @("ps", "-q", "--filter", "label=com.docker.compose.project=$Project",
+    "--filter", "label=com.docker.compose.service=$Service", "--filter", "label=com.docker.compose.oneoff=False")
+  if (-not $found.Ok -or $found.Lines.Count -eq 0) { return "" }
+  return $found.Lines[0]
+}
+
+# The backend image has no shell; docker cp also reads stopped containers.
+function Get-ContainerFileText([string]$Container, [string]$Path) {
+  $copy = [IO.Path]::GetTempFileName()
+  try {
+    if (-not (Get-DockerOutput @("cp", "-L", "${Container}:$Path", $copy)).Ok) { return "" }
+    return [IO.File]::ReadAllText($copy).Trim()
+  } catch {
+    return ""
+  } finally {
+    Remove-Item -LiteralPath $copy -Force -ErrorAction SilentlyContinue
+  }
+}
+
+# IDs are free text. Only accept what a quoted .env value holds literally.
+function Test-InstanceId([string]$id) {
+  return $id.Length -le 191 -and $id -cmatch '\A[A-Za-z0-9._:/@+-]([A-Za-z0-9 ._:/@+-]*[A-Za-z0-9._:/@+-])?\z'
+}
+
+function Write-InstanceIdWarning([string]$reason, [string[]]$owners, [string[]]$live) {
+  # $result is Find-InstanceId's. An ID file works without .env unless its ID is
+  # known to be the wrong one.
+  if ($result.Configured) { return }
+  Write-Warning "No instance ID was saved to .env: $reason."
+  if ($owners) {
+    Write-Warning "  IDs that own rotating proxies:"
+    foreach ($id in $owners) { Write-Warning "    $id" }
+  }
+  if ($live) {
+    Write-Warning "  IDs of running backends:"
+    foreach ($id in $live) { Write-Warning "    $id" }
+  }
+  Write-Warning "  A backend opens only the rotating proxies its own ID owns. If they stay closed, set"
+  Write-Warning "  MAGLANE_INSTANCE_ID=<ID> in .env to the ID that owns them and run: docker compose up -d backend"
+  if (-not $owners) {
+    Write-Warning "  To list those IDs, run psql in the postgres container with:"
+    Write-Warning "    SELECT DISTINCT instance_id FROM rotating_proxies"
+  }
+}
+
+# Finds the instance ID an existing backend must keep once its container is
+# replaced. An ID that is already configured is returned as Configured, a
+# detected one as Detected. Problems only print a warning. An ID file does not
+# count as configured when it left all rotating proxies without a running
+# backend: a Compose file refreshed without this script makes the backend create
+# a new ID.
+function Find-InstanceId([string]$Backend, [string]$Project, [string]$ExportedId, [string]$ExportedFile) {
+  $result = @{ Configured = ""; Detected = ""; Reason = "" }
+  $environment = @()
+  if ($Backend) {
+    $environment = @((Get-DockerOutput @("inspect", "--format", "{{range .Config.Env}}{{println .}}{{end}}", $Backend)).Lines)
+  }
+  foreach ($value in @($ExportedId, (Get-DotenvValue "MAGLANE_INSTANCE_ID"), (Get-DotenvValue "MAGPIE_INSTANCE_ID"),
+      (Get-ContainerEnv $environment "MAGLANE_INSTANCE_ID"), (Get-ContainerEnv $environment "MAGPIE_INSTANCE_ID"))) {
+    if (-not [string]::IsNullOrWhiteSpace($value)) {
+      $result.Configured = $value
+      return $result
+    }
+  }
+  if (-not $Backend) {
+    Write-InstanceIdWarning "no backend container exists to check"
+    return $result
+  }
+  foreach ($path in @($ExportedFile, (Get-DotenvValue "MAGLANE_INSTANCE_ID_FILE"), (Get-DotenvValue "MAGPIE_INSTANCE_ID_FILE"),
+      (Get-ContainerEnv $environment "MAGLANE_INSTANCE_ID_FILE"), (Get-ContainerEnv $environment "MAGPIE_INSTANCE_ID_FILE"))) {
+    if ([string]::IsNullOrWhiteSpace($path)) { continue }
+    $value = Get-ContainerFileText $Backend $path
+    if ($value) {
+      $result.Configured = $value
+      break
+    }
+  }
+
+  if ((Get-ContainerEnv $environment "DB_HOST") -cne "postgres") {
+    Write-InstanceIdWarning "the backend does not use this project's PostgreSQL container"
+    return $result
+  }
+  $postgres = Get-ComposeContainer $Project "postgres"
+  if (-not $postgres) {
+    Write-InstanceIdWarning "the PostgreSQL container is not running"
+    return $result
+  }
+  $query = "SELECT DISTINCT regexp_replace(instance_id, '[[:cntrl:]]', '?', 'g') FROM rotating_proxies WHERE btrim(COALESCE(instance_id, '')) <> ''"
+  $rows = Get-DockerOutput @("exec", "-e", "PGCONNECT_TIMEOUT=10", "-e", "PGOPTIONS=-c statement_timeout=15000", $postgres,
+    "psql", "-X", "-q", "-A", "-t", "-v", "ON_ERROR_STOP=1", "-U", (Get-ContainerEnv $environment "DB_USERNAME"),
+    "-d", (Get-ContainerEnv $environment "DB_NAME"), "-c", $query)
+  if (-not $rows.Ok) {
+    Write-InstanceIdWarning "the rotating proxies in PostgreSQL could not be read"
+    return $result
+  }
+  $owners = @($rows.Lines | Where-Object { $_ } | Select-Object -Unique)
+  if ($owners.Count -eq 0 -or $owners -ccontains $result.Configured) { return $result }
+
+  # Each running backend keeps a heartbeat in Redis. v2.1.0 and older use the
+  # magpie: prefix.
+  $redisUrl = Get-ContainerEnv $environment "REDIS_URL"
+  if (-not $redisUrl) { $redisUrl = Get-ContainerEnv $environment "redisUrl" }
+  if ($redisUrl -cnotmatch '\Aredis://([^/]*@)?redis(:6379)?(/0?)?\z' -or
+      (Get-ContainerEnv $environment "REDIS_MODE") -notmatch '\A\s*(single)?\s*\z') {
+    Write-InstanceIdWarning "the backend does not use this project's Redis container" $owners
+    return $result
+  }
+  $redis = Get-ComposeContainer $Project "redis"
+  if (-not $redis) {
+    Write-InstanceIdWarning "the Redis container is not running" $owners
+    return $result
+  }
+  # No double quotes in here: Windows PowerShell drops them.
+  $probe = 'case $REDIS_PASSWORD in ?*) REDISCLI_AUTH=$REDIS_PASSWORD; export REDISCLI_AUTH;; esac; set -f; IFS=; exec redis-cli -e --raw EVAL $1 0'
+  $lua = 'local now=redis.call([[TIME]])[1]*1000 local ids={[[ok]]} for _,prefix in ipairs({[[maglane]],[[magpie]]}) do for _,id in ipairs(redis.call([[ZRANGEBYSCORE]],prefix..[[:instances:active]],[[(]]..now,[[+inf]])) do ids[#ids+1]=string.gsub(id,[[%c]],[[?]]) end end return ids'
+  $heartbeats = Get-DockerOutput @("exec", $redis, "sh", "-c", $probe, "sh", $lua)
+  if (-not $heartbeats.Ok -or $heartbeats.Lines.Count -eq 0 -or $heartbeats.Lines[0] -cne "ok") {
+    Write-InstanceIdWarning "the running backends in Redis could not be read" $owners
+    return $result
+  }
+  $live = @($heartbeats.Lines | Select-Object -Skip 1 | Where-Object { $_ } | Select-Object -Unique)
+  if ($result.Configured) {
+    if (@($live | Where-Object { $owners -ccontains $_ }).Count -gt 0) { return $result }
+    $result.Configured = ""
+  }
+
+  $status = @((Get-DockerOutput @("inspect", "--format", "{{.State.Status}}", $Backend)).Lines)
+  if ($live.Count -gt 0 -and $status -cnotcontains "running") {
+    Write-InstanceIdWarning "this backend is not running, but another one is" $owners $live
+    return $result
+  }
+  if ($live.Count -gt 1) {
+    Write-InstanceIdWarning "several backends are running" $owners $live
+    return $result
+  }
+  if ($live.Count -eq 1 -and $owners -ccontains $live[0]) {
+    $chosen = $live[0]
+    $reason = "the running backend uses it for its rotating proxies"
+  } elseif ($owners.Count -eq 1) {
+    $chosen = $owners[0]
+    $reason = "it is the only ID that owns rotating proxies"
+  } else {
+    Write-InstanceIdWarning "several IDs own rotating proxies and none belongs to the running backend" $owners $live
+    return $result
+  }
+  if (-not (Test-InstanceId $chosen)) {
+    Write-InstanceIdWarning "the ID to keep has characters that are not safe to write to .env" $owners $live
+    return $result
+  }
+  $result.Detected = $chosen
+  $result.Reason = $reason
+  $others = @($owners | Where-Object { $_ -cne $chosen })
+  if ($others.Count -gt 0) {
+    Write-Warning "These other instance IDs also own rotating proxies. Those stay closed unless another backend uses the ID:"
+    foreach ($id in $others) { Write-Warning "    $id" }
+  }
+  return $result
+}
+# END shared with install.ps1 and update.ps1.
+
+# Keep the ID that owns existing rotating proxies. A forced reinstall replaces
+# .env and the backend, but the database volume stays.
+$instanceId = Get-MaglaneSetting "INSTANCE_ID"
 if (Test-Path -LiteralPath $installDir) {
   if (-not $force) {
     throw "Refusing to install into existing path: $installDir. Delete it or set MAGLANE_FORCE=1."
   }
+  if (-not $instanceId -and (Test-Path -LiteralPath $installDir -PathType Container)) {
+    $installPath = (Resolve-Path -LiteralPath $installDir).ProviderPath
+    $oldEnv = Join-Path $installPath ".env"
+    $envContent = if (Test-Path -LiteralPath $oldEnv -PathType Leaf) { [IO.File]::ReadAllText($oldEnv) } else { "" }
+    $pathComparison = if ([IO.Path]::DirectorySeparatorChar -eq '\') { [StringComparison]::OrdinalIgnoreCase } else { [StringComparison]::Ordinal }
+    $existingBackend = ""
+    $existingProject = ""
+    $candidates = Get-DockerOutput @("ps", "-a", "-q", "--filter", "label=com.docker.compose.service=backend", "--filter", "label=com.docker.compose.oneoff=False")
+    foreach ($backendId in $candidates.Lines) {
+      $labels = (Get-DockerOutput @("inspect", "--format", "{{json .Config.Labels}}", $backendId)).Lines | Select-Object -First 1 | ConvertFrom-Json
+      if ($labels -and [string]::Equals($labels.'com.docker.compose.project.working_dir', $installPath, $pathComparison)) {
+        $existingBackend = $backendId
+        $existingProject = $labels.'com.docker.compose.project'
+      }
+    }
+    $instance = Find-InstanceId $existingBackend $existingProject "" ""
+    $instanceId = if ($instance.Configured) { $instance.Configured } else { $instance.Detected }
+  }
   Remove-Item -LiteralPath $installDir -Recurse -Force
+}
+
+if ($instanceId -and -not (Test-InstanceId $instanceId)) {
+  Write-Warning "The configured instance ID has characters that are not safe to write to .env. Set MAGLANE_INSTANCE_ID there yourself."
+  $instanceId = ""
 }
 
 New-Item -ItemType Directory -Path $installDir | Out-Null
@@ -444,6 +663,9 @@ if ($frontendImage) {
 if ($frontendTag) {
   $envLines += "MAGLANE_FRONTEND_TAG=""$escapedFrontendTag"""
 }
+if ($instanceId) {
+  $envLines += "MAGLANE_INSTANCE_ID=""$instanceId"""
+}
 
 $envPath = Join-Path (Get-Location) ".env"
 $envContent = ($envLines -join "`n") + "`n"
@@ -455,6 +677,9 @@ try {
 } catch { }
 
 [IO.File]::WriteAllText($envPath, $envContent, [Text.UTF8Encoding]::new($false))
+if ($instanceId) {
+  Write-Host "Saved MAGLANE_INSTANCE_ID=$instanceId in .env. This backend opens the rotating proxies that ID owns."
+}
 
 Write-Host "Pulling images..."
 Invoke-NativeOrThrow -FilePath $composeFile -Arguments @($composeBaseArgs + @("-f", "docker-compose.yml", "pull")) -What "docker compose pull"

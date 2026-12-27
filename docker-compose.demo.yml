@@ -438,17 +438,25 @@ configs:
                      "Queueing a check of proxy " + str(proxy_id))
 
 
+      def instances_with_free_port(token):
+          instances = expect(call("GET", "/rotatingProxies/instances", token), (200,), "Listing instances")
+          return [item for item in instances.get("instances") or [] if item.get("free_ports", 0) > 0]
+
+
       def ensure_listener(token, state):
           listing = expect(call("GET", "/rotatingProxies", token), (200,), "Listing rotating listeners")
           for listener in listing.get("rotating_proxies") or []:
               if listener.get("name") == LISTENER_NAME:
-                  if listener.get("auth_required") and listener.get("auth_username") == state["listener_username"]:
+                  # The demo has one backend with one listener port. If that port is
+                  # free, the listener belongs to an instance ID the backend no longer
+                  # uses and stays closed.
+                  if (listener.get("auth_required") and listener.get("auth_username") == state["listener_username"]
+                          and not instances_with_free_port(token)):
                       log("Reusing the rotating listener on port " + str(listener.get("listen_port")))
                       return listener
                   expect(call("DELETE", "/rotatingProxies/" + str(listener["id"]), token), (204,),
                          "Replacing the rotating listener")
-          instances = expect(call("GET", "/rotatingProxies/instances", token), (200,), "Listing instances")
-          available = [item for item in instances.get("instances") or [] if item.get("free_ports", 0) > 0]
+          available = instances_with_free_port(token)
           if not available:
               raise SeedError("no backend instance has a free listener port")
           payload = {
