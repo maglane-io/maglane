@@ -192,6 +192,8 @@ instance_id_is_safe() {
 }
 
 warn_instance_id() {
+  # An ID file works without .env unless its ID is known to be the wrong one.
+  [ -z "${configured_instance_id}" ] || return 0
   {
     echo "Warning: no instance ID was saved to .env: $1."
     if [ -n "${owner_ids}" ]; then
@@ -215,7 +217,9 @@ warn_instance_id() {
 # replaced. $1 is the backend container and $2 its Compose project; $3 and $4
 # are an exported ID and ID file. An ID that is already configured goes to
 # configured_instance_id, a detected one to detected_instance_id. Problems only
-# print a warning.
+# print a warning. An ID file does not count as configured when it left all
+# rotating proxies without a running backend: a Compose file refreshed without
+# this script makes the backend create a new ID.
 find_instance_id() {
   local backend="$1" project="$2" value path pattern postgres redis probe lua status chosen others
   local backend_environment="" owner_ids="" live_ids=""
@@ -244,7 +248,7 @@ find_instance_id() {
     value="$("${docker_cmd[@]}" cp -L "${backend}:${path}" - 2>/dev/null | tar -xOf - 2>/dev/null | tr -d '\r\n' || true)"
     if [ -n "${value//[[:space:]]/}" ]; then
       configured_instance_id="${value}"
-      return 0
+      break
     fi
   done
 
@@ -266,7 +270,8 @@ find_instance_id() {
     return 0
   fi
   owner_ids="$(printf '%s' "${owner_ids}" | LC_ALL=C sort -u)"
-  if [ -z "${owner_ids}" ]; then
+  if [ -z "${owner_ids}" ] ||
+     { [ -n "${configured_instance_id}" ] && printf '%s\n' "${owner_ids}" | grep -Fxq -e "${configured_instance_id}"; }; then
     return 0
   fi
 
@@ -296,6 +301,12 @@ find_instance_id() {
     return 0
   fi
   live_ids="$(printf '%s\n' "${live_ids}" | awk 'NR > 1 && NF' | LC_ALL=C sort -u)"
+  if [ -n "${configured_instance_id}" ]; then
+    if printf '%s\n' "${live_ids}" | grep -Fxq -e "${owner_ids}"; then
+      return 0
+    fi
+    configured_instance_id=""
+  fi
 
   status="$("${docker_cmd[@]}" inspect --format '{{.State.Status}}' "${backend}" 2>/dev/null || true)"
   if [ -n "${live_ids}" ] && [ "${status}" != running ]; then

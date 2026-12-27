@@ -195,6 +195,9 @@ function Test-InstanceId([string]$id) {
 }
 
 function Write-InstanceIdWarning([string]$reason, [string[]]$owners, [string[]]$live) {
+  # $result is Find-InstanceId's. An ID file works without .env unless its ID is
+  # known to be the wrong one.
+  if ($result.Configured) { return }
   Write-Warning "No instance ID was saved to .env: $reason."
   if ($owners) {
     Write-Warning "  IDs that own rotating proxies:"
@@ -214,7 +217,10 @@ function Write-InstanceIdWarning([string]$reason, [string[]]$owners, [string[]]$
 
 # Finds the instance ID an existing backend must keep once its container is
 # replaced. An ID that is already configured is returned as Configured, a
-# detected one as Detected. Problems only print a warning.
+# detected one as Detected. Problems only print a warning. An ID file does not
+# count as configured when it left all rotating proxies without a running
+# backend: a Compose file refreshed without this script makes the backend create
+# a new ID.
 function Find-InstanceId([string]$Backend, [string]$Project, [string]$ExportedId, [string]$ExportedFile) {
   $result = @{ Configured = ""; Detected = ""; Reason = "" }
   $environment = @()
@@ -238,7 +244,7 @@ function Find-InstanceId([string]$Backend, [string]$Project, [string]$ExportedId
     $value = Get-ContainerFileText $Backend $path
     if ($value) {
       $result.Configured = $value
-      return $result
+      break
     }
   }
 
@@ -260,7 +266,7 @@ function Find-InstanceId([string]$Backend, [string]$Project, [string]$ExportedId
     return $result
   }
   $owners = @($rows.Lines | Where-Object { $_ } | Select-Object -Unique)
-  if ($owners.Count -eq 0) { return $result }
+  if ($owners.Count -eq 0 -or $owners -ccontains $result.Configured) { return $result }
 
   # Each running backend keeps a heartbeat in Redis. v2.1.0 and older use the
   # magpie: prefix.
@@ -285,6 +291,10 @@ function Find-InstanceId([string]$Backend, [string]$Project, [string]$ExportedId
     return $result
   }
   $live = @($heartbeats.Lines | Select-Object -Skip 1 | Where-Object { $_ } | Select-Object -Unique)
+  if ($result.Configured) {
+    if (@($live | Where-Object { $owners -ccontains $_ }).Count -gt 0) { return $result }
+    $result.Configured = ""
+  }
 
   $status = @((Get-DockerOutput @("inspect", "--format", "{{.State.Status}}", $Backend)).Lines)
   if ($live.Count -gt 0 -and $status -cnotcontains "running") {

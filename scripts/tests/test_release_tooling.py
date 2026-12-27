@@ -166,6 +166,9 @@ function Invoke-WebRequest {
             ("detected", "", detected, {}, "owner", "owner"),
             ("ID file", "", instance_state(["x"], ["x"], extra=[id_file], files={"/app/data/instance_id": "file-id\n"}),
              {}, "file-id", "file-id"),
+            ("ID file that stranded all rotators", "", instance_state(
+                ["owner"], ["file-id"], extra=[id_file], files={"/app/data/instance_id": "file-id\n"}),
+             {}, "owner", "owner"),
             ("no rotators", "", instance_state([], ["live"]), {}, None, ""),
             ("ambiguous", "", instance_state(["a", "b"], []), {}, None, "several IDs own rotating proxies"),
             ("unsafe", "MAGLANE_INSTANCE_ID='a$b'\n", detected, {}, None, "not safe to write"),

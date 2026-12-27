@@ -468,6 +468,9 @@ shutil.copyfile(unquote(urlparse(url).path), args[args.index("-o") + 1])
             "ID file that does not exist": {"live": [], "extra": ["MAGLANE_INSTANCE_ID_FILE=/app/data/instance_id"]},
             "empty ID file": {"live": [], "extra": ["MAGLANE_INSTANCE_ID_FILE=/app/data/instance_id"],
                               "files": {"/app/data/instance_id": "\n"}},
+            "new ID file from a Compose file refreshed without this script": {
+                "live": ["file-id"], "extra": ["MAGLANE_INSTANCE_ID_FILE=/app/data/instance_id"],
+                "files": {"/app/data/instance_id": "file-id\n"}},
         }.items():
             with self.subTest(name):
                 self.assert_pinned("Proxy Node 1", ["Proxy Node 1"], reason=reason, dotenv=original, **options)
@@ -518,7 +521,28 @@ shutil.copyfile(unquote(urlparse(url).path), args[args.index("-o") + 1])
                     self.dotenv = original + dotenv
                     (self.install / ".env").write_text(self.dotenv)
                     self.assert_not_pinned(state, **overrides)
-                    self.assertEqual(self.docker_calls("exec"), [])
+                    if not files.keys() & json.loads(state).get("files", {}).keys():
+                        self.assertEqual(self.docker_calls("exec"), [])
+
+    def test_id_file_is_kept_unless_it_stranded_all_rotators(self):
+        id_file = {"extra": ["MAGLANE_INSTANCE_ID_FILE=/app/data/instance_id"],
+                   "files": {"/app/data/instance_id": "file-id\n"}}
+        for name, state in {
+            "owns rotators": instance_state(["file-id", "old"], ["file-id"], **id_file),
+            "owns rotators while stopped": instance_state(["file-id"], [], status="exited", **id_file),
+            "no rotators": instance_state([], ["file-id"], **id_file),
+            "another backend owns them": instance_state(["old", "other"], ["file-id", "other"], **id_file),
+            "PostgreSQL cannot be read": instance_state(None, ["file-id"], **id_file),
+            "PostgreSQL is stopped": instance_state(["other"], ["file-id"], missing=["postgres"], **id_file),
+            "Redis cannot be read": instance_state(["other"], None, **id_file),
+            "Redis is stopped": instance_state(["other"], [], missing=["redis"], **id_file),
+        }.items():
+            with self.subTest(name):
+                self.assert_not_pinned(state)
+        self.assert_not_pinned(instance_state(["one", "two"], ["file-id"], **id_file),
+                               "several IDs own rotating proxies", "    one", "    two", "    file-id")
+        self.assert_not_pinned(instance_state(["one"], ["file-id", "other"], **id_file),
+                               "several backends are running", "    one", "    other")
 
     def test_detection_problems_warn_and_continue(self):
         one = {"owners": ["one"], "live": ["one"]}
@@ -633,6 +657,7 @@ shutil.copyfile(unquote(urlparse(url).path), args[args.index("-o") + 1])
         sql(r"UPDATE rotating_proxies SET instance_id = E'two\nlines' WHERE instance_id = 'live'")
         update("not safe to write", "    two?lines")
         # An existing ID file is read even from a stopped container.
+        sql("UPDATE rotating_proxies SET instance_id = 'file-id' WHERE instance_id <> ''")
         real(*compose, "up", "-d", "backend", FIXTURE_FILE="/instance_id")
         real(*compose, "stop", "-t", "1", "backend")
         self.assertNotIn("instance ID", update())
