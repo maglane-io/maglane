@@ -219,12 +219,12 @@ alongside the [system architecture reference](https://maglane.io/docs/reference/
 </tr>
 <tr>
 <td width="50%" align="center">
-  <img src="resources/screenshots/workspace.png" alt="Workspace allowances"><br>
-  <sub>Workspace allowances</sub>
+  <img src="resources/screenshots/workspace.png" alt="Workspace usage and forecast"><br>
+  <sub>Workspace usage and forecast</sub>
 </td>
 <td width="50%" align="center">
-  <img src="resources/screenshots/alerts.png" alt="Alert destinations"><br>
-  <sub>Alert destinations</sub>
+  <img src="resources/screenshots/alerts.png" alt="Alerts and open incidents"><br>
+  <sub>Alerts and open incidents</sub>
 </td>
 </tr>
 </table>
