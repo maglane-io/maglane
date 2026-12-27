@@ -29,12 +29,14 @@ DOCKER_INTEGRATION = DOCKER and os.environ.get("MAGLANE_TEST_DOCKER_INTEGRATION"
 DEMO_SERVICES = ("demo-upstream-a", "demo-upstream-b", "demo-target", "demo-seed")
 DEMO_PROJECT = "maglane-demo"
 DEMO_ARGS = ["--env-file", ".env", "-p", DEMO_PROJECT, "-f", "docker-compose.yml", "-f", "docker-compose.demo.yml"]
-# Exported Compose settings of another installation. Demo commands must ignore them.
+# Exported Compose and instance ID settings of another installation. Demo commands must ignore them.
 CONFLICTING_COMPOSE = {
     "COMPOSE_PROJECT_NAME": "maglane-production",
     "COMPOSE_FILE": "/srv/maglane/docker-compose.yml",
     "COMPOSE_ENV_FILES": "/srv/maglane/.env",
     "COMPOSE_PROFILES": "seed",
+    "MAGLANE_INSTANCE_ID": "production-node",
+    "MAGPIE_INSTANCE_ID_FILE": "/srv/maglane/instance_id",
 }
 # Exported database settings of another installation. The demo must not use them.
 CONFLICTING_DB = {
@@ -429,6 +431,28 @@ class DemoSeedTests(unittest.TestCase):
         with self.assertRaisesRegex(self.seed["SeedError"], "Queueing a check of proxy 7 failed with HTTP 503"):
             self.seed["check_upstreams_now"]("token", ids)
 
+    def test_seed_replaces_only_a_listener_whose_instance_is_gone(self):
+        listener = {"id": 1, "name": "Demo listener", "auth_required": True, "auth_username": "demo",
+                    "instance_id": "old", "listen_port": 21000}
+        state = {"listener_username": "demo", "listener_password": "password"}
+        # The API lists only running instances with a free port, so the demo's
+        # own instance is missing while its listener uses the single port.
+        for instances, expected in [([], ["GET"]), ([{"id": "new", "free_ports": 1}], ["GET", "DELETE", "POST"])]:
+            calls = []
+
+            def call(method, path, token=None, body=None):
+                if path == "/rotatingProxies/instances":
+                    return 200, {"instances": instances}
+                calls.append(method)
+                if method == "GET":
+                    return 200, {"rotating_proxies": [listener]}
+                return (204, None) if method == "DELETE" else (201, body | {"id": 2})
+
+            self.seed["call"] = call
+            result = self.seed["ensure_listener"]("token", state)
+            self.assertEqual(calls, expected)
+            self.assertEqual(result["instance_id"], "new" if instances else "old")
+
     def test_seed_never_requeues_every_proxy(self):
         self.assertNotIn('"/global/proxies/requeue"', (ROOT / "docker-compose.demo.yml").read_text())
 
@@ -444,7 +468,7 @@ class DemoInstallerTests(unittest.TestCase):
         self.executable("docker", '''
 import json, os, sys
 args = sys.argv[1:]
-compose_env = {k: v for k, v in os.environ.items() if k.startswith("COMPOSE_")}
+compose_env = {k: v for k, v in os.environ.items() if k.startswith(("COMPOSE_", "MAGLANE_INSTANCE_ID", "MAGPIE_INSTANCE_ID"))}
 with open(os.environ["MOCK_CALLS"], "a") as handle:
     handle.write(json.dumps({"args": args, "env": compose_env, "cwd": os.getcwd()}) + "\\n")
 if args[:3] == ["compose", "version", "--short"]:
@@ -505,7 +529,7 @@ Write-Host "COMPOSE_PROJECT_NAME after install: [$env:COMPOSE_PROJECT_NAME]"
         for call in self.raw_compose_calls():
             args = call["args"][1:]
             self.assertEqual(args[:len(DEMO_ARGS)], DEMO_ARGS, args)
-            self.assertEqual(call["env"], {}, "Compose saw inherited COMPOSE_* variables")
+            self.assertEqual(call["env"], {}, "Compose saw inherited COMPOSE_* or instance ID variables")
             self.assertEqual(Path(call["cwd"]).resolve(), self.install_dir.resolve())
             result.append(args[len(DEMO_ARGS):])
         return result

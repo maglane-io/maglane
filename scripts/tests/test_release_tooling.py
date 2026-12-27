@@ -4,8 +4,11 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
+
+from test_updates import DOCKER_MOCK, instance_state
 
 try:
     import resource
@@ -151,6 +154,55 @@ function Invoke-WebRequest {
         self.assert_installer_defaults(powershell=True)
         self.assert_installer_overrides(powershell=True)
 
+    def assert_reinstall_keeps_instance_id(self, powershell=False):
+        (self.bin / "docker").write_text("#!" + sys.executable + "\n" + DOCKER_MOCK)
+        directory = self.directory / "maglane"
+        id_file = "MAGLANE_INSTANCE_ID_FILE=/app/data/instance_id"
+        detected = instance_state(["owner"], ["owner"])
+        for name, dotenv, state, overrides, expected, message in [
+            ("fresh", None, detected, {}, None, ""),
+            ("exported", None, detected, {"MAGPIE_INSTANCE_ID": "node-1"}, "node-1", "node-1"),
+            ("previous .env", "MAGLANE_INSTANCE_ID='node 2'\n", detected, {}, "node 2", "node 2"),
+            ("detected", "", detected, {}, "owner", "owner"),
+            ("ID file", "", instance_state(["x"], ["x"], extra=[id_file], files={"/app/data/instance_id": "file-id\n"}),
+             {}, "file-id", "file-id"),
+            ("no rotators", "", instance_state([], ["live"]), {}, None, ""),
+            ("ambiguous", "", instance_state(["a", "b"], []), {}, None, "several IDs own rotating proxies"),
+            ("unsafe", "MAGLANE_INSTANCE_ID='a$b'\n", detected, {}, None, "not safe to write"),
+        ]:
+            with self.subTest(name):
+                shutil.rmtree(directory, ignore_errors=True)
+                if dotenv is not None:
+                    directory.mkdir()
+                    (directory / ".env").write_text(dotenv)
+                result = self.run_installer(
+                    powershell, MAGLANE_FORCE="1", MOCK_CALLS=str(self.directory / "docker.jsonl"),
+                    MOCK_FILES=json.dumps([str(directory / "docker-compose.yml")]), MOCK_PROJECT="maglane",
+                    MOCK_DIRECTORY=str(directory), MOCK_STATE=state, **overrides)
+                output = result.stdout + result.stderr
+                self.assertEqual(result.returncode, 0, output)
+                pins = [line for line in (directory / ".env").read_text().splitlines() if "INSTANCE_ID" in line]
+                self.assertEqual(pins, [f'MAGLANE_INSTANCE_ID="{expected}"'] if expected else [])
+                self.assertIn(message, output)
+                self.assertNotIn("secret", output)
+                if expected:
+                    self.assertIn(f"Saved MAGLANE_INSTANCE_ID={expected} in .env", output)
+
+    def test_bash_reinstall_keeps_the_instance_id(self):
+        self.assert_reinstall_keeps_instance_id()
+
+    @unittest.skipUnless(PWSH, "pwsh is required to exercise the PowerShell installer")
+    def test_powershell_reinstall_keeps_the_instance_id(self):
+        self.assert_reinstall_keeps_instance_id(powershell=True)
+
+    def test_installers_and_updaters_share_the_same_instance_id_detection(self):
+        # The scripts run without the repository, so each carries its own copy.
+        for extension in ("sh", "ps1"):
+            copies = [re.search(r"(?ms)^# BEGIN shared with .*?^# END shared with [^\n]*$",
+                                (ROOT / f"scripts/{name}.{extension}").read_text()).group(0)
+                      for name in ("install", "update")]
+            self.assertEqual(*copies)
+
     @unittest.skipUnless(DOCKER, "Docker Compose is required to verify interpolation")
     def test_compose_uses_maglane_defaults_and_prefers_new_env_names(self):
         command = [DOCKER, "compose", "--env-file", str(ROOT / ".env.example"),
@@ -167,6 +219,12 @@ function Invoke-WebRequest {
         self.assertEqual(services["postgres"]["environment"]["POSTGRES_DB"], "maglane")
         self.assertEqual(services["postgres"]["environment"]["POSTGRES_USER"], "maglane_user")
         self.assertEqual(services["backend"]["environment"]["REDIS_MASTER_NAME"], "maglane-master")
+        self.assertEqual(services["backend"]["environment"]["MAGLANE_INSTANCE_ID"], "")
+        self.assertEqual(services["backend"]["environment"]["MAGLANE_INSTANCE_ID_FILE"], "/app/data/instance_id")
+        self.assertIn("/app/data", [volume["target"] for volume in services["backend"]["volumes"]])
+        for overrides in ({"MAGPIE_INSTANCE_ID_FILE": "/old"},
+                          {"MAGPIE_INSTANCE_ID_FILE": "/older", "MAGLANE_INSTANCE_ID_FILE": "/old"}):
+            self.assertEqual(config(**overrides)["backend"]["environment"]["MAGLANE_INSTANCE_ID_FILE"], "/old")
 
         legacy = {"MAGPIE_BACKEND_IMAGE": "registry/old-backend", "MAGPIE_BACKEND_TAG": "legacy-component",
                   "MAGPIE_IMAGE_TAG": "legacy-shared", "MAGPIE_INSTANCE_ID": "old-node", "MAGPIE_ENV": "production"}
